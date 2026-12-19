@@ -479,3 +479,19 @@ class YouTubeTest {
         assertEquals("1:02:03", durationText(3723))
     }
 }
+
+class SettingsMigrationTest {
+    @Test fun oldSavesShowAllChats() {
+        // Saved by 0.2.0–0.2.7 (no version): the filter, on by the old default, is turned off once.
+        assertFalse(Settings.fromJson("""{"filterChats":true,"theme":"telegram"}""").filterChats)
+        assertEquals("telegram", Settings.fromJson("""{"filterChats":true,"theme":"telegram"}""").theme)
+        // Turned on again afterwards: it stays on.
+        assertTrue(Settings.fromJson(Settings(filterChats = true).toJson()).filterChats)
+        // Defaults: everything visible, nothing hidden.
+        val d = Settings()
+        assertFalse(d.filterChats)
+        assertTrue(d.showChannels)
+        assertTrue(nothingHidden(d))
+        assertEquals(Contrast.Normal, d.contrast)
+    }
+}

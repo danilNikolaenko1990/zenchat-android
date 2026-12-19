@@ -73,6 +73,7 @@ data class Settings(
     val digestColor: Boolean = false,
 ) {
     fun toJson(): String = JSONObject().apply {
+        put("version", VERSION)
         put("hideMediaFromUserIds", ids(hideMediaFromUserIds))
         put("hideMediaInChatIds", ids(hideMediaInChatIds))
         put("zenHidePhotos", zenHidePhotos)
@@ -108,6 +109,9 @@ data class Settings(
         private fun ids(list: List<Long>) = JSONArray().apply { list.forEach { put(it) } }
 
         /** Unknown or broken values fall back to the defaults, field by field. */
+        /** Format of the saved settings: 2 = the chat filter is off by default. */
+        const val VERSION = 2
+
         fun fromJson(json: String?): Settings {
             val d = Settings()
             if (json.isNullOrBlank()) return d
@@ -143,7 +147,9 @@ data class Settings(
                 groupNotifyMode = enum("groupNotifyMode", GroupNotifyMode.entries.toTypedArray(), d.groupNotifyMode),
                 privateSound = str("privateSound", d.privateSound),
                 groupSound = str("groupSound", d.groupSound),
-                filterChats = bool("filterChats", d.filterChats),
+                // Saved before version 2 the chat filter was on by default: it's turned off once, so every chat,
+                // group and contact shows (turned on again later, it stays on).
+                filterChats = if (o.optInt("version", 1) < 2) d.filterChats else bool("filterChats", d.filterChats),
                 visibleGroupIds = ids("visibleGroupIds", d.visibleGroupIds),
                 showChannels = bool("showChannels", d.showChannels),
                 notifyChannelIds = ids("notifyChannelIds", d.notifyChannelIds),
