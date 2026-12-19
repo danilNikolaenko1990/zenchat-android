@@ -27,7 +27,8 @@ if [ "$(git -C "$WORK/td" rev-parse HEAD 2>/dev/null || true)" != "$COMMIT" ]; t
 fi
 
 SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION" "cmake;3.22.1" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+# Licenses are accepted with `yes`; fed by process substitution, its "broken pipe" doesn't count as a failure.
+"$SDKMANAGER" --install "ndk;$NDK_VERSION" "cmake;3.22.1" "build-tools;34.0.0" "platforms;android-34" >/dev/null < <(yes)
 
 cd "$WORK/td/example/android"
 [ -d third-party/openssl ] || ./build-openssl.sh "$SDK" "$NDK_VERSION"
