@@ -1,0 +1,93 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write # to attach the APK to a release on a v* tag
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # TDLib takes 30-60 minutes to build, so it is cached per pinned commit and build script. It is saved right
+      # after the build, so a later failing step doesn't throw the hour away.
+      - name: Restore TDLib
+        id: tdlib-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tdlib/src/main/java/org
+            tdlib/src/main/jniLibs
+          key: tdlib-android-arm64-${{ hashFiles('tdlib.commit', 'scripts/build-tdlib.sh') }}
+
+      - name: Build TDLib
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gperf php-cli
+          ./scripts/build-tdlib.sh "$RUNNER_TEMP/tdlib"
+
+      - name: Save TDLib
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tdlib/src/main/java/org
+            tdlib/src/main/jniLibs
+          key: ${{ steps.tdlib-cache.outputs.cache-primary-key }}
+
+      # Optional release key (repository secrets). Without it the APK is signed with a throwaway debug key.
+      - name: Release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "No RELEASE_KEYSTORE_BASE64 secret: signing with the debug key"
+          fi
+
+      # No API keys here: the app asks for the user's own api_id / api_hash on first start.
+      - name: Test and build
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew testDebugUnitTest :app:assembleRelease
+
+      - name: Name the APK
+        run: |
+          VERSION=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          cp app/build/outputs/apk/release/app-release.apk "ZenChat-$VERSION.apk"
+          echo "APK=ZenChat-$VERSION.apk" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK }}
+          path: ${{ env.APK }}
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$APK" --title "ZenChat $GITHUB_REF_NAME" --generate-notes || gh release upload "$GITHUB_REF_NAME" "$APK" --clobber

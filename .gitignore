@@ -1,0 +1,10 @@
+.gradle/
+build/
+.idea/
+.kotlin/
+*.iml
+local.properties
+.DS_Store
+# TDLib build output, produced by scripts/build-tdlib.sh
+tdlib/src/main/java/org/
+tdlib/src/main/jniLibs/
