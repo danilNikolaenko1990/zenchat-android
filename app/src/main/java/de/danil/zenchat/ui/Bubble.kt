@@ -7,7 +7,9 @@ import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -152,13 +154,25 @@ fun Bubble(
             .background(zen.mention.copy(alpha = 0.7f * flashBg.value), RoundedCornerShape(12.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .pointerInput(m.id) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        if (swipe.value <= -limit * 0.8f) actions.onReply(m, "")
-                        scope.launch { swipe.animateTo(0f) }
-                    },
-                    onDragCancel = { scope.launch { swipe.animateTo(0f) } },
-                ) { _, dx -> scope.launch { swipe.snapTo((swipe.value + dx).coerceIn(-limit, 0f)) } }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // Only a drag to the left is taken; one to the right goes on to the screen (closes the chat).
+                    var dragged = 0f
+                    val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                        if (over < 0) {
+                            change.consume()
+                            dragged = over
+                        }
+                    } ?: return@awaitEachGesture
+                    scope.launch { swipe.snapTo(dragged.coerceIn(-limit, 0f)) }
+                    horizontalDrag(start.id) { change ->
+                        dragged += change.positionChange().x
+                        change.consume()
+                        scope.launch { swipe.snapTo(dragged.coerceIn(-limit, 0f)) }
+                    }
+                    if (dragged <= -limit * 0.8f) actions.onReply(m, "")
+                    scope.launch { swipe.animateTo(0f) }
+                }
             }
             .offset { IntOffset(swipe.value.roundToInt(), 0) },
         horizontalArrangement = if (m.isOutgoing) Arrangement.End else Arrangement.Start,

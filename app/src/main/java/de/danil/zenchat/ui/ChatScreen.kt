@@ -99,7 +99,7 @@ private class DeleteAsk(val message: TdApi.Message, val forAll: Boolean, val for
 private class Candidate(val userId: Long, val name: String, val username: String?)
 
 @Composable
-fun ChatScreen(chatId: Long) = Box(Modifier.fillMaxSize()) {
+fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fillMaxSize()) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val chats by store.chats.collectAsStateWithLifecycle()
@@ -296,7 +296,7 @@ fun ChatScreen(chatId: Long) = Box(Modifier.fillMaxSize()) {
         )
     }
 
-    Column(Modifier.fillMaxSize().background(zen.bg).imePadding()) {
+    Column(Modifier.fillMaxSize().then(backSwipe).background(zen.bg).imePadding()) {
         // Header: back, avatar, title with its subline (typing / presence / members), actions.
         Row(
             Modifier.fillMaxWidth().background(zen.side).statusBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp),
