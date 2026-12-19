@@ -1,21 +1,87 @@
-# ZenChat для Android
+# ZenChat for Android
+
+[English](#english) · [Русский](#русский)
+
+<a id="english"></a>
+
+A Telegram client built on the official TDLib library — the mobile version of ZenChat Desktop, with the same
+features. The idea: stay in touch with people and never miss a mention in a group, while calmly turning off
+pictures, videos and forwards where they get in the way (Zen).
+
+## Features
+- First start: enter your own api_id / api_hash (kept only on the phone), then sign in with your number, code and
+  cloud password.
+- Chat list with search; tabs "All" / "Private" / "Groups" / "Channels" (switch by tapping or swiping); an
+  "Only contacts and chosen groups" switch (off by default: every chat is shown); typing indicators, online status,
+  read ticks, unread badges, "@" and "♥" markers.
+- Channels: notifications per channel, "mark as read", unsubscribe (⋮ menu or long press).
+- Chat: close it by swiping right (like Telegram) or with the back gesture; replies and quotes (swipe left, double
+  tap or the menu); reactions; forwarding to several chats with a comment; editing (erasing the text offers to
+  delete the message); deleting; pinning and the pinned bar; search in the chat; jumps to mentions / reactions /
+  the bottom; "@" member suggestions; formatting of selected text; photos from the gallery; emoji, stickers (packs,
+  favorites, recent) and GIFs (saved ones and search via @gif); YouTube link previews.
+- One long-press menu for everything a message offers, including who read it.
+- "Мемасно/репостная" (media digest): a chat's photos, videos, GIFs, links and forwards for the last N hours or
+  days, with "seen" marks.
+- Zen: hide photos / videos / stickers and forwards from chosen contacts and in chosen groups; an ignore list of
+  forward sources.
+- Look: 16 themes (light / dark follows the system), muted / normal / high-contrast colors, wallpapers, text size,
+  muted photos and avatars, still GIFs.
+- Notifications while the app is running (there is no background service): private chats and groups separately,
+  system sounds to choose from; in groups, by default only mentions and replies to me.
+
+Differences from the desktop app: no hotkeys, tray, autostart or dock badge; window zoom is replaced by text
+size; WebM stickers are shown as a still picture.
+
+## Install
+Get the APK from Releases (or the artifacts of the latest GitHub Actions run). arm64-v8a only, Android 13+.
+On first start you need your own api_id and api_hash: https://my.telegram.org → API development tools.
+
+## Build
+1. Build TDLib once: `scripts/build-tdlib.sh` (≈30–60 min; the TDLib commit is pinned in `tdlib.commit`; it puts
+   `Client.java`, `TdApi.java` and `libtdjni.so` into the `tdlib` module, they are not in git). Needs cmake, php,
+   gperf, JDK 17 and the Android SDK (`ANDROID_HOME`). To update TDLib, change the commit in `tdlib.commit` and run
+   the script again.
+2. `./gradlew testDebugUnitTest :app:assembleRelease`
+
+No API keys are needed to build: users enter theirs on first start. `TG_API_ID` / `TG_API_HASH` in
+`local.properties`, if present, only pre-fill that form (`-PemptyApiForm` turns this off).
+
+Release signing: `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD` in
+`local.properties` or environment variables. Without them the release is signed with the debug key.
+
+## GitHub Actions
+`.github/workflows/build.yml` runs on every push to main and every pull request: it builds TDLib (cached per
+commit), runs the tests and builds the APK (an artifact). A `v*` tag also creates a Release with the APK. To sign
+with your own key, add the repository secrets `RELEASE_KEYSTORE_BASE64` (the keystore in base64),
+`RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`.
+
+---
+
+<a id="русский"></a>
+
+# ZenChat для Android (по-русски)
 
 Клиент Telegram на официальной библиотеке TDLib — мобильная версия ZenChat Desktop с тем же набором функций.
 Главная идея: оставаться на связи с людьми и не пропускать упоминания в группах, но спокойно отключать
 картинки, видео и репосты там, где они мешают (Zen).
 
-## Что умеет (0.2.0)
-- Первый запуск: ввод своих api_id / api_hash (хранятся только на телефоне), вход по номеру, коду и облачному паролю.
-- Список чатов с поиском, вкладки «Все» / «Личные» / «Группы» / «Каналы» (переключаются и свайпом), переключатель «Только контакты и выбранные группы»
-  (по умолчанию выключен, видны все чаты), индикаторы
-  набора текста, «в сети», галочки прочтения, значки непрочитанного, «@» и «♥».
+## Что умеет
+- Первый запуск: ввод своих api_id / api_hash (хранятся только на телефоне), вход по номеру, коду и облачному
+  паролю.
+- Список чатов с поиском; вкладки «Все» / «Личные» / «Группы» / «Каналы» (переключаются нажатием и свайпом);
+  переключатель «Только контакты и выбранные группы» (по умолчанию выключен, видны все чаты); индикаторы набора
+  текста, «в сети», галочки прочтения, значки непрочитанного, «@» и «♥».
 - Каналы: уведомления по выбору, «прочитать всё», отписка (меню ⋮ или долгое нажатие).
-- Чат: выход свайпом вправо (как в Telegram) или жестом «назад»; ответы и цитаты (свайп влево, двойной тап или меню), реакции, пересылка в несколько чатов с комментарием,
-  редактирование (стёртый текст → предложение удалить), удаление, закрепление и панель закреплённых, поиск по чату,
-  переход к упоминаниям / реакциям / вниз, «@»-подсказки участников, форматирование выделенного текста,
-  отправка фото из галереи, эмодзи, стикеры (наборы, избранное, недавние), GIF (сохранённые и поиск через @gif).
+- Чат: выход свайпом вправо (как в Telegram) или жестом «назад»; ответы и цитаты (свайп влево, двойной тап или
+  меню); реакции; пересылка в несколько чатов с комментарием; редактирование (стёртый текст → предложение
+  удалить); удаление; закрепление и панель закреплённых; поиск по чату; переход к упоминаниям / реакциям / вниз;
+  «@»-подсказки участников; форматирование выделенного текста; отправка фото из галереи; эмодзи, стикеры (наборы,
+  избранное, недавние), GIF (сохранённые и поиск через @gif); превью ссылок на YouTube.
+- Одно меню на долгое нажатие для всего, что можно сделать с сообщением, включая «кто прочитал».
 - «Мемасно/репостная»: фото, видео, GIF, ссылки и репосты чата за N часов/дней, отметки «просмотрено».
-- Zen: скрытие фото / видео / стикеров и репостов у выбранных контактов и в группах, игнор-лист источников репостов.
+- Zen: скрытие фото / видео / стикеров и репостов у выбранных контактов и в группах, игнор-лист источников
+  репостов.
 - Оформление: 16 тем (светлая/тёмная версия по системе), приглушённые / обычные / контрастные цвета, обои,
   размер текста, приглушение фото и аватарок, неподвижные GIF.
 - Уведомления — пока приложение запущено (фонового сервиса нет): личные чаты и группы отдельно, системные звуки
