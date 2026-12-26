@@ -1,5 +1,7 @@
 package de.danil.zenchat.ui
 
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -33,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.danil.zenchat.core.ChatKind
 import de.danil.zenchat.core.Markers
+import de.danil.zenchat.core.albumMain
+import de.danil.zenchat.core.albumRows
 import de.danil.zenchat.core.insertMention
 import de.danil.zenchat.core.isOnline
 import de.danil.zenchat.core.isSeen
@@ -70,8 +75,10 @@ import de.danil.zenchat.core.mentionsToLinks
 import de.danil.zenchat.core.plural
 import de.danil.zenchat.core.statusText
 import de.danil.zenchat.core.wrapSelection
-import de.danil.zenchat.td.sendImage
+import de.danil.zenchat.td.readAttachment
+import de.danil.zenchat.td.sendAttachments
 import de.danil.zenchat.td.sendMessage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -99,8 +106,16 @@ private fun editableFormatted(m: TdApi.Message): TdApi.FormattedText = when (val
     else -> null
 } ?: TdApi.FormattedText("", emptyArray())
 
+/** How many pictures can be picked at once; they go in albums of 10. */
+private const val MAX_PICKED = 30
+
 /** At the newest message (the list is reversed: item 0 is at the bottom), give or take a few pixels. */
 private fun LazyListState.isAtBottom() = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset < 50
+
+/** The row's key in the list: its newest message, so an album keeps its place when more of it is loaded. */
+private fun rowKey(row: List<TdApi.Message>) = row.first().id
+
+private fun List<List<TdApi.Message>>.indexOfMessage(id: Long) = indexOfFirst { row -> row.any { it.id == id } }
 
 private class DeleteAsk(val message: TdApi.Message, val forAll: Boolean, val forSelf: Boolean)
 
@@ -119,11 +134,13 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
     val list = rememberLazyListState()
     val density = LocalDensity.current
     var digestOpen by remember { mutableStateOf(false) }
-    var forwarding by remember { mutableStateOf<TdApi.Message?>(null) }
+    var forwarding by remember { mutableStateOf<List<TdApi.Message>?>(null) }
+    /** Pictures or files picked and not sent yet: the screen for them is open. */
+    var attach by remember { mutableStateOf<AttachDraft?>(null) }
     val active by app.active.collectAsStateWithLifecycle()
     /** The messages are really in front of the user: the app is in use and nothing covers the chat. */
     fun watching() = active && app.active.value && Nav.chatId == chatId && !Nav.settingsOpen && !digestOpen &&
-        forwarding == null && Overlays.photo == null && Overlays.video == null
+        forwarding == null && attach == null && Overlays.photo == null && Overlays.video == null
     /** The chat is hidden until it's placed at the first unread message, so nothing below it counts as seen. */
     var ready by remember(chatId) { mutableStateOf(false) }
     /** The first message that came while nobody was looking at the chat, open at the bottom (0 = none). */
@@ -137,8 +154,8 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
             } else if (!watching()) {
                 if (ready && missedId == 0L && list.isAtBottom()) missedId = m.id
                 // Nobody is looking: stay at the last seen message, however many come, so none is skipped as read.
-                val anchor = before.getOrNull(list.firstVisibleItemIndex)?.id
-                val index = next.indexOfFirst { it.id == anchor }
+                val anchor = albumRows(before).getOrNull(list.firstVisibleItemIndex)?.let(::rowKey)
+                val index = if (anchor != null) albumRows(next).indexOfMessage(anchor) else -1
                 if (index >= 0) list.requestScrollToItem(index, list.firstVisibleItemScrollOffset)
             }
         })
@@ -170,7 +187,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
 
     /** Scrolls to a loaded message and highlights it for a moment. */
     fun flash(id: Long) {
-        val index = ctl.messages.indexOfFirst { it.id == id }
+        val index = ctl.rows.indexOfMessage(id)
         if (index < 0) return
         scope.launch {
             list.animateScrollToItem(index, -200)
@@ -265,17 +282,62 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         }.onFailure { error = "Не отправлено: ${it.message}" }
     }
 
-    /** Pictures go everywhere except chats where media are hidden. */
+    /** Pictures go everywhere except chats where media are hidden; files go there too. */
     val canSendMedia = app.zen.canSendMediaTo(chatId, settings)
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val replyId = replyTo?.id ?: 0
-        replyTo = null
+    var attachMenu by remember { mutableStateOf(false) }
+    var attachError by remember { mutableStateOf<String?>(null) }
+    /** How many sendings are still copying and compressing their files. */
+    var preparing by remember { mutableIntStateOf(0) }
+
+    /** Shows what is picked before sending; picked again from there, it is added to the rest. */
+    fun picked(uris: List<Uri>, asFiles: Boolean) {
+        if (uris.isEmpty()) return
         scope.launch {
-            uris.forEachIndexed { i, uri ->
-                // Only the first picture answers the message being replied to.
-                runCatching { store.sendImage(context, chatId, uri, if (i == 0) replyId else 0) }
-                    .onFailure { error = "Картинка не отправлена: ${it.message}" }
+            val new = uris.map { readAttachment(context, it) }
+            val old = attach
+            attachError = null
+            attach = AttachDraft((old?.items.orEmpty() + new).distinctBy { it.uri }, old?.asFiles ?: asFiles)
+        }
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED)) { picked(it, asFiles = false) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked(it, asFiles = true) }
+    fun pickPhotos() = photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    fun pickFiles() = try {
+        filePicker.launch(arrayOf("*/*"))
+    } catch (e: android.content.ActivityNotFoundException) {
+        error = "На телефоне нет приложения для выбора файлов"
+    }
+
+    fun sendAttached(draft: AttachDraft) {
+        scope.launch {
+            val text = field.text.trim()
+            val caption = if (text.isEmpty()) null else fromMarkdown(text)
+            val max = runCatching { (store.send(TdApi.GetOption("message_caption_length_max")) as? TdApi.OptionValueInteger)?.value }.getOrNull()?.toInt() ?: 1024
+            if (attach !== draft) return@launch // tapped twice, or changed meanwhile
+            if (caption != null && caption.text.codePointCount(0, caption.text.length) > max) {
+                attachError = "Подпись длиннее $max символов — Telegram такую не примет"
+                return@launch
+            }
+            val reply = replyTo
+            val quote = if (reply != null && replyQuote.isNotEmpty()) inputQuote(reply, replyQuote) else null
+            attach = null
+            attachError = null
+            field = TextFieldValue("")
+            replyTo = null
+            typingSignal.stop()
+            preparing++
+            // In the app's scope: closing the chat must not stop the sending.
+            app.scope.launch(Dispatchers.Main) {
+                val result = try {
+                    store.sendAttachments(context.applicationContext, chatId, draft.items, draft.asFiles || !canSendMedia, caption, reply?.id ?: 0, quote)
+                } finally {
+                    preparing--
+                }
+                if (result.errors.isEmpty()) return@launch
+                val message = "Не отправлено: ${result.errors.joinToString("; ")}"
+                if (Nav.chatId == chatId) error = message else Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+                // Nothing went out: give the text back.
+                if (result.sent == 0 && field.text.isEmpty()) field = TextFieldValue(text, TextRange(text.length))
             }
         }
     }
@@ -311,13 +373,14 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
     /** Puts a loaded message near the top of the screen, with a bit of the previous one above it. */
     suspend fun placeAtTop(id: Long) {
         // The loaded messages must be in the list before scrolling to one of them.
-        snapshotFlow { list.layoutInfo.totalItemsCount == ctl.messages.size }.first { it }
-        val index = ctl.messages.indexOfFirst { it.id == id }
+        snapshotFlow { list.layoutInfo.totalItemsCount == ctl.rows.size }.first { it }
+        val index = ctl.rows.indexOfMessage(id)
         if (index < 0) return
+        val key = rowKey(ctl.rows[index])
         list.scrollToItem(index)
         // The list is reversed: without an offset the message would be at the bottom.
         val info = list.layoutInfo
-        val size = info.visibleItemsInfo.firstOrNull { it.key == id }?.size ?: 0
+        val size = info.visibleItemsInfo.firstOrNull { it.key == key }?.size ?: 0
         val height = info.viewportEndOffset - info.viewportStartOffset
         list.scrollToItem(index, size - height + with(density) { 56.dp.roundToPx() })
     }
@@ -346,7 +409,8 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
             val end = info.viewportEndOffset - info.afterContentPadding
             info.visibleItemsInfo.filter { isSeen(it.offset, it.size, end, enough) }.mapNotNullTo(HashSet()) { it.key as? Long }
         }.collect { seen ->
-            ctl.markViewed(seen - before)
+            val new = seen - before
+            ctl.markViewed(ctl.rows.filter { rowKey(it) in new }.flatMap { row -> row.map { it.id } })
             before = seen
         }
     }
@@ -404,12 +468,16 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
 
         Box(Modifier.weight(1f).fillMaxWidth().wallpaper(zen.wallpaper, zen.bg)) {
             LazyColumn(Modifier.fillMaxSize().alpha(if (ready) 1f else 0f), state = list, reverseLayout = true, userScrollEnabled = ready, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
-                items(ctl.messages, key = { it.id }) { m ->
+                items(ctl.rows, key = ::rowKey) { row ->
+                    val m = if (row.size > 1) albumMain(row) else row[0]
+                    // The same list while the row is the same, so typing below doesn't redraw every message.
+                    val album = remember(row) { row.reversed() }
                     val reply = (m.replyTo as? TdApi.MessageReplyToMessage)?.messageId
                     Bubble(
                         m, showSender = isGroup && !m.isOutgoing && chat?.kind != ChatKind.Channel,
                         replied = reply?.let { ctl.replied[it] }, settings = settings,
-                        lastReadOutboxId = chat?.lastReadOutboxMessageId ?: 0, actions = actions, flash = flashId == m.id,
+                        lastReadOutboxId = chat?.lastReadOutboxMessageId ?: 0, actions = actions, flash = row.any { it.id == flashId },
+                        album = album,
                     )
                 }
             }
@@ -438,6 +506,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
             editing?.let { m ->
                 BarRow("Редактирование: ${app.zen.preview(m, settings)}") { IconText("✕") { cancelEdit() } }
             }
+            if (preparing > 0) BarRow("Готовлю к отправке…") {}
             replyTo?.let { m ->
                 BarRow(
                     if (replyQuote.isNotEmpty()) "Цитата: ${store.senderName(m.senderId)}: «$replyQuote»"
@@ -475,9 +544,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.Bottom) {
-                if (canSendMedia && editing == null) IconText("📎") {
-                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
+                if (editing == null) IconText("📎") { if (canSendMedia) attachMenu = true else pickFiles() }
                 IconText("☺") { panelOpen = true }
                 Box(Modifier.weight(1f).padding(vertical = 4.dp).chip(zen.bg, 18.dp).padding(horizontal = 12.dp, vertical = 9.dp)) {
                     if (field.text.isEmpty()) Text("Сообщение", color = zen.muted, fontSize = 16.sp)
@@ -508,6 +575,18 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         }
     }
 
+    if (attachMenu) AttachMenu(onPhotos = ::pickPhotos, onFiles = ::pickFiles, onClose = { attachMenu = false })
+    attach?.let { draft ->
+        AttachScreen(
+            draft, chat?.title.orEmpty(), canSendMedia, attachError,
+            // The caption is the text of the message field: it isn't lost when the screen is closed without sending.
+            caption = field, onCaption = { field = it },
+            onChange = { attach = it },
+            onAdd = { if (draft.pictures && !draft.asFiles) pickPhotos() else pickFiles() },
+            onSend = { sendAttached(draft) },
+            onClose = { attach = null; attachError = null },
+        )
+    }
     if (panelOpen) ComposerPanel(
         chatId = chatId,
         replyTo = replyTo?.id ?: 0,

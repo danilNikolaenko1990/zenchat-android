@@ -58,6 +58,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,15 +69,19 @@ import de.danil.zenchat.core.Settings
 import de.danil.zenchat.core.dateTime
 import de.danil.zenchat.core.forwardKey
 import de.danil.zenchat.core.forwardNotice
+import de.danil.zenchat.core.hiddenAlbumLabel
 import de.danil.zenchat.core.isBlockedForward
 import de.danil.zenchat.core.isJumboEmoji
 import de.danil.zenchat.core.isYouTubeUrl
 import de.danil.zenchat.core.mediaMuted
 import de.danil.zenchat.core.messageTime
+import de.danil.zenchat.core.mosaic
 import de.danil.zenchat.core.reactionLabel
 import de.danil.zenchat.core.readStatus
 import de.danil.zenchat.core.sameReaction
+import de.danil.zenchat.core.tileRatio
 import de.danil.zenchat.core.withBlocked
+import de.danil.zenchat.core.youTubeLink
 import kotlinx.coroutines.launch
 import org.drinkless.tdlib.TdApi
 import kotlin.math.roundToInt
@@ -89,7 +94,8 @@ class BubbleActions(
     val onOpenSet: (Long) -> Unit,
     /** A tap on the quote of a reply: go to the message it answers. */
     val onJumpTo: ((Long) -> Unit)?,
-    val onForward: (TdApi.Message) -> Unit,
+    /** All the messages of an album, or the only one. */
+    val onForward: (List<TdApi.Message>) -> Unit,
     /** Errors of actions started inside a bubble (reactions) go to the chat's error bar. */
     val onError: (String) -> Unit,
     /** A message changed here (a reaction): shown at once. */
@@ -112,6 +118,7 @@ fun copyToClipboard(context: Context, text: String) {
     Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
 }
 
+/** [m] is the message itself, or the main one of an [album] (see albumMain), whose photos are shown as one grid. */
 @Composable
 fun Bubble(
     m: TdApi.Message,
@@ -123,15 +130,18 @@ fun Bubble(
     flash: Boolean = false,
     /** Photos and avatars in full color (the media screen's "Цвет"). */
     vivid: Boolean = false,
+    /** Oldest first. */
+    album: List<TdApi.Message> = listOf(m),
 ) {
-    val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     // A forward shown with its content (not hidden in the settings) gets a "forwarded from" line like in Telegram.
     val forwardedFrom = if (m.forwardInfo != null && !app.zen.forwardHidden(m, settings)) store.forwardSource(m.forwardInfo) else null
-    val status = readStatus(m, lastReadOutboxId)
+    val failed = album.firstOrNull { it.sendingState is TdApi.MessageSendingStateFailed }
+    // An album is sent when all of it is.
+    val status = readStatus(failed ?: album.firstOrNull { it.sendingState != null } ?: album.last(), lastReadOutboxId)
     // My messages already read by the other side get a darker bubble than unread ones.
     val bg = when {
-        m.containsUnreadMention -> zen.mention
+        album.any { it.containsUnreadMention } -> zen.mention
         m.isOutgoing && status == ReadStatus.Read -> zen.outRead
         m.isOutgoing -> zen.out
         else -> zen.inBubble
@@ -198,9 +208,9 @@ fun Bubble(
                 ReplyQuote(r, replied, settings, actions.onJumpTo)
             }
             if (forwardedFrom != null) ForwardedFrom(m, forwardedFrom, settings)
-            Body(m, settings, actions, vivid)
-            Reactions(m, actions)
-            (m.sendingState as? TdApi.MessageSendingStateFailed)?.let { SendFailed(m, it, actions) }
+            if (album.size > 1) AlbumBody(album, settings, vivid) else Body(m, settings, actions, vivid)
+            for (a in album) Reactions(a, actions)
+            (failed?.sendingState as? TdApi.MessageSendingStateFailed)?.let { SendFailed(album, it, actions) }
             Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 Text(messageTime(m.date) + if (m.editDate != 0) " · изм." else "", color = zen.muted, fontSize = 11.sp)
                 if (status != null) {
@@ -210,7 +220,7 @@ fun Bubble(
             }
         }
     }
-    if (menu) MessageMenu(m, actions) { menu = false }
+    if (menu) MessageMenu(m, album, actions) { menu = false }
 }
 
 @Composable
@@ -274,14 +284,19 @@ private fun Body(m: TdApi.Message, settings: Settings, actions: BubbleActions, v
         is MessageBody.Text -> {
             if (isJumboEmoji(body.text)) Text(body.text, fontSize = 40.sp, lineHeight = 48.sp)
             else Formatted(body.text, body.entities)
-            val preview = (m.content as? TdApi.MessageText)?.linkPreview
-            if (preview != null && isYouTubeUrl(preview.url)) {
-                // The thumbnail follows the zen rules for photos: hidden where photos are hidden, muted where muted.
-                YouTubePreview(preview, showThumb = !(settings.zenHidePhotos && app.zen.mediaHidden(m, settings)), muted = muted)
-            }
+            val content = m.content as? TdApi.MessageText
+            // The thumbnail follows the zen rules for photos: hidden where photos are hidden, muted where muted.
+            val showThumb = !(settings.zenHidePhotos && app.zen.mediaHidden(m, settings))
+            val preview = content?.linkPreview?.takeIf { isYouTubeUrl(it.url) }
+            // Telegram may give no preview (turned off by the sender, or not made): then the first video link gets one.
+            val link = if (preview != null) preview.url else if (showThumb) remember(m) { youTubeLink(content?.text) } else null
+            if (link != null) YouTubePreview(link, preview, showThumb, muted)
         }
         is MessageBody.Photo -> {
-            PhotoView(body.sizes, muted)
+            Box {
+                PhotoView(body.sizes, muted)
+                body.sizes.lastOrNull()?.let { UploadBadge(m, it.photo) }
+            }
             if (body.caption.isNotEmpty()) Formatted(body.caption, body.captionEntities, Modifier.padding(top = 4.dp))
         }
         is MessageBody.Sticker -> {
@@ -293,7 +308,14 @@ private fun Body(m: TdApi.Message, settings: Settings, actions: BubbleActions, v
             if (body.caption.isNotEmpty()) Formatted(body.caption, body.captionEntities, Modifier.padding(top = 4.dp))
         }
         is MessageBody.Animation -> {
-            AnimationView(body.animation)
+            Box {
+                AnimationView(body.animation)
+                UploadBadge(m, body.animation.animation)
+            }
+            if (body.caption.isNotEmpty()) Formatted(body.caption, body.captionEntities, Modifier.padding(top = 4.dp))
+        }
+        is MessageBody.File -> {
+            FileView(m, body.document)
             if (body.caption.isNotEmpty()) Formatted(body.caption, body.captionEntities, Modifier.padding(top = 4.dp))
         }
         is MessageBody.Placeholder -> {
@@ -304,9 +326,67 @@ private fun Body(m: TdApi.Message, settings: Settings, actions: BubbleActions, v
     }
 }
 
+/** Photos and videos sent together: a grid like in Telegram, the captions under it. */
+@Composable
+private fun AlbumBody(album: List<TdApi.Message>, settings: Settings, vivid: Boolean) {
+    val muted = mediaMuted(album[0].chatId, settings) && !vivid
+    val bodies = album.map { it to app.zen.view(it, settings) }
+    bodies.firstNotNullOfOrNull { it.second as? MessageBody.Forwarded }?.let {
+        Text(forwardNotice(it.source), color = zen.muted, fontSize = 15.sp)
+        return
+    }
+    val hidden = bodies.mapNotNull { (it.second as? MessageBody.Placeholder)?.label }
+    if (hidden.isNotEmpty()) Text(hiddenAlbumLabel(hidden), color = zen.muted, fontSize = 15.sp)
+    val tiles = bodies.filter { it.second is MessageBody.Photo || it.second is MessageBody.Video }
+    val photos = tiles.mapNotNull { (it.second as? MessageBody.Photo)?.sizes }
+    val ratios = tiles.map { (_, b) ->
+        when (b) {
+            is MessageBody.Photo -> b.sizes.lastOrNull().let { tileRatio(it?.width ?: 0, it?.height ?: 0) }
+            is MessageBody.Video -> tileRatio(b.video.width, b.video.height)
+            else -> 1f
+        }
+    }
+    val width = 260.dp
+    val gap = 2.dp
+    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+        var from = 0
+        for (n in mosaic(ratios)) {
+            val row = from until from + n
+            val height = (width - gap * (n - 1)) / row.sumOf { ratios[it].toDouble() }.toFloat()
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                for (i in row) {
+                    val (m, b) = tiles[i]
+                    val tile = DpSize(height * ratios[i], height)
+                    if (b is MessageBody.Photo) Box {
+                        PhotoView(b.sizes, muted, tile = tile, onOpen = { path ->
+                            Overlays.photo = PhotoRequest(photos, photos.indexOfFirst { it === b.sizes }.coerceAtLeast(0), path, muted)
+                        })
+                        b.sizes.lastOrNull()?.let { UploadBadge(m, it.photo) }
+                    }
+                    if (b is MessageBody.Video) VideoView(b.video, muted, tile = tile)
+                }
+            }
+            from += n
+        }
+    }
+    for ((_, b) in bodies) {
+        val (text, entities) = when (b) {
+            is MessageBody.Photo -> b.caption to b.captionEntities
+            is MessageBody.Video -> b.caption to b.captionEntities
+            is MessageBody.Placeholder -> b.caption to b.captionEntities
+            else -> "" to null
+        }
+        if (text.isNotEmpty()) Formatted(text, entities, Modifier.padding(top = 4.dp))
+    }
+}
+
+/** What to send again: every refused message of the album. */
+private fun failedIds(album: List<TdApi.Message>) =
+    album.filter { it.sendingState is TdApi.MessageSendingStateFailed }.map { it.id }.sorted().toLongArray()
+
 /** Under a message the server refused: why, and a button to try again (when TDLib says it may help). */
 @Composable
-private fun SendFailed(m: TdApi.Message, state: TdApi.MessageSendingStateFailed, actions: BubbleActions) {
+private fun SendFailed(album: List<TdApi.Message>, state: TdApi.MessageSendingStateFailed, actions: BubbleActions) {
     val scope = rememberCoroutineScope()
     Column(Modifier.padding(top = 4.dp)) {
         Text("⚠ Не отправлено${state.error?.message?.let { ": $it" } ?: ""}", color = zen.error, fontSize = 13.sp)
@@ -315,7 +395,7 @@ private fun SendFailed(m: TdApi.Message, state: TdApi.MessageSendingStateFailed,
                 "Отправить снова", color = zen.accent, fontSize = 13.sp,
                 modifier = Modifier.clickable {
                     scope.launch {
-                        runCatching { store.send(TdApi.ResendMessages(m.chatId, longArrayOf(m.id), null, 0)) }
+                        runCatching { store.send(TdApi.ResendMessages(album[0].chatId, failedIds(album), null, 0)) }
                             .onFailure { actions.onError("Не отправлено: ${it.message}") }
                     }
                 }.padding(vertical = 4.dp),
@@ -461,7 +541,9 @@ private data class Perms(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MessageMenu(m: TdApi.Message, actions: BubbleActions, onClose: () -> Unit) {
+private fun MessageMenu(m: TdApi.Message, album: List<TdApi.Message>, actions: BubbleActions, onClose: () -> Unit) {
+    /** An album is deleted and forwarded as a whole. */
+    val ids = album.map { it.id }.sorted().toLongArray()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var options by remember { mutableStateOf<List<TdApi.ReactionType>?>(null) }
@@ -526,14 +608,14 @@ private fun MessageMenu(m: TdApi.Message, actions: BubbleActions, onClose: () ->
                     MenuItem("Отмена") { step = "main" }
                 }
                 "delete" -> {
-                    MenuHint("Удалить сообщение?")
-                    if (perms?.deleteAll == true) MenuItem("Удалить у всех", danger = true) { run { store.send(TdApi.DeleteMessages(m.chatId, longArrayOf(m.id), true)) } }
-                    if (perms?.deleteSelf == true) MenuItem("Удалить только у меня", danger = true) { run { store.send(TdApi.DeleteMessages(m.chatId, longArrayOf(m.id), false)) } }
+                    MenuHint(if (album.size > 1) "Удалить альбом (${album.size})?" else "Удалить сообщение?")
+                    if (perms?.deleteAll == true) MenuItem("Удалить у всех", danger = true) { run { store.send(TdApi.DeleteMessages(m.chatId, ids, true)) } }
+                    if (perms?.deleteSelf == true) MenuItem("Удалить только у меня", danger = true) { run { store.send(TdApi.DeleteMessages(m.chatId, ids, false)) } }
                     MenuItem("Отмена") { step = "main" }
                 }
                 else -> {
-                    if (m.sendingState is TdApi.MessageSendingStateFailed) MenuItem("↻ Отправить снова") {
-                        run { store.send(TdApi.ResendMessages(m.chatId, longArrayOf(m.id), null, 0)) }
+                    if (failedIds(album).isNotEmpty()) MenuItem("↻ Отправить снова") {
+                        run { store.send(TdApi.ResendMessages(m.chatId, failedIds(album), null, 0)) }
                     }
                     MenuItem("↩ Ответить") { onClose(); actions.onReply(m, "") }
                     // My own messages: edit and delete right at the top.
@@ -544,7 +626,7 @@ private fun MessageMenu(m: TdApi.Message, actions: BubbleActions, onClose: () ->
                         // On a phone the text is selected in a window: then it can be quoted or copied.
                         MenuItem("❝ Выделить: цитировать или копировать") { selecting = true }
                     }
-                    if (perms?.forward == true) MenuItem("↪ Переслать") { onClose(); actions.onForward(m) }
+                    if (perms?.forward == true) MenuItem("↪ Переслать") { onClose(); actions.onForward(album) }
                     if (perms?.pin == true && !m.isPinned) MenuItem("📌 Закрепить") { step = "pin" }
                     if (perms?.pin == true && m.isPinned) MenuItem("📌 Открепить") { run { store.send(TdApi.UnpinChatMessage(m.chatId, m.id)) } }
                     if (perms == null) MenuHint("…")
@@ -569,7 +651,7 @@ private fun MessageMenu(m: TdApi.Message, actions: BubbleActions, onClose: () ->
 }
 
 @Composable
-private fun MenuItem(label: String, danger: Boolean = false, onClick: () -> Unit) {
+fun MenuItem(label: String, danger: Boolean = false, onClick: () -> Unit) {
     Text(
         label, color = if (danger) zen.error else zen.text, fontSize = 16.sp,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 13.dp),

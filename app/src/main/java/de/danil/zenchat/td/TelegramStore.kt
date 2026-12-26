@@ -274,6 +274,8 @@ class TelegramStore(private val context: Context, private val scope: CoroutineSc
                 val chat = chatMap[m.chatId]
                 if (!m.isOutgoing && chat != null) onNewIncomingMessage?.invoke(m, chat)
             }
+            is TdApi.UpdateMessageSendSucceeded -> Uploads.done(u.oldMessageId)
+            is TdApi.UpdateDeleteMessages -> if (u.isPermanent) u.messageIds.forEach(Uploads::done)
         }
         return false
     }

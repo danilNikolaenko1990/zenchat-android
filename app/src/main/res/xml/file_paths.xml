@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What may be handed to other apps, one file at a time: downloaded files and copies of the sent ones. -->
+<paths>
+    <files-path name="downloads" path="tdlib/files/" />
+    <cache-path name="uploads" path="uploads/" />
+</paths>

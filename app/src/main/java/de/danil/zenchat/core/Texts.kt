@@ -304,12 +304,18 @@ const val MAX_PHOTO_SIDE = 2560
 /** PNGs up to this size go as they are (screenshots stay sharp); bigger ones become JPEG. */
 const val PNG_AS_IS = 1_000_000L
 
-/** Whether an image of this type, size and dimensions is sent unchanged, or re-encoded as JPEG first. */
-fun needsReencode(type: String, bytes: Long, width: Int, height: Int): Boolean {
+/** JPEGs above this are saved at an unusually high quality: re-encoding makes them several times smaller. */
+const val JPEG_AS_IS = 4_000_000L
+
+/**
+ * Whether an image of this type, size and dimensions is sent unchanged, or re-encoded as JPEG first. [rotated]: the
+ * camera only noted how the phone was held (EXIF) — the pixels themselves have to be turned.
+ */
+fun needsReencode(type: String, bytes: Long, width: Int, height: Int, rotated: Boolean = false): Boolean {
     if (type == "image/gif") return false // animations go as they are
-    val tooBig = maxOf(width, height) > MAX_PHOTO_SIDE
-    if (type == "image/jpeg") return tooBig
-    if (type == "image/png") return tooBig || bytes > PNG_AS_IS
+    if (rotated || maxOf(width, height) > MAX_PHOTO_SIDE) return true
+    if (type == "image/jpeg") return bytes > JPEG_AS_IS
+    if (type == "image/png") return bytes > PNG_AS_IS
     return true // HEIC, WebP, BMP…: Telegram may refuse them as photos
 }
 
@@ -322,6 +328,29 @@ private val YOUTUBE_HOST = Regex("^(?:https?://)?(?:[a-z0-9-]+\\.)*(?:youtube\\.
 
 /** A YouTube link (video, short, live, channel): its preview is shown as a video card. */
 fun isYouTubeUrl(url: String?): Boolean = url != null && YOUTUBE_HOST.containsMatchIn(url.trim())
+
+private val YOUTUBE_ID = Regex(
+    "^(?:https?://)?(?:[a-z0-9-]+\\.)*(?:youtu\\.be/|youtube(?:-nocookie)?\\.com/(?:(?:shorts|live|embed|v)/|watch/?\\?(?:[^#]*&)?v=))" +
+        "([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])",
+    RegexOption.IGNORE_CASE,
+)
+
+/** The video's id in a YouTube link (watch, youtu.be, shorts, live, embed); null for channels, playlists, other sites. */
+fun youTubeId(url: String?): String? = url?.let { YOUTUBE_ID.find(it.trim())?.groupValues?.get(1) }
+
+/** The first link to a YouTube video in a message's text, with its scheme, or null. */
+fun youTubeLink(text: TdApi.FormattedText?): String? {
+    if (text == null) return null
+    for (e in text.entities.orEmpty()) {
+        val url = when (val t = e.type) {
+            is TdApi.TextEntityTypeTextUrl -> t.url
+            is TdApi.TextEntityTypeUrl -> text.text.substring(e.offset.coerceIn(0, text.text.length), (e.offset + e.length).coerceIn(0, text.text.length))
+            else -> null
+        }
+        if (youTubeId(url) != null) return if (url!!.contains("://")) url else "https://$url"
+    }
+    return null
+}
 
 /** "4:05", "1:02:03". */
 fun durationText(seconds: Int): String {

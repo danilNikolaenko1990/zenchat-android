@@ -18,8 +18,15 @@ pictures, videos and forwards where they get in the way (Zen).
 - Chat: close it by swiping right (like Telegram) or with the back gesture; replies and quotes (swipe left, double
   tap or the menu); reactions; forwarding to several chats with a comment; editing (erasing the text offers to
   delete the message); deleting; pinning and the pinned bar; search in the chat; jumps to mentions / reactions /
-  the bottom; "@" member suggestions; formatting of selected text; photos from the gallery; emoji, stickers (packs,
-  favorites, recent) and GIFs (saved ones and search via @gif); YouTube link previews.
+  the bottom; "@" member suggestions; formatting of selected text; emoji, stickers (packs, favorites,
+  recent) and GIFs (saved ones and search via @gif).
+- Pictures and files (📎): several at once, with a caption and a preview before sending. Pictures go as compressed
+  photos in albums, or as files without compression; files go as they are, up to 2 GB (4 GB with Premium). Sending
+  shows its progress and can be cancelled; received files are downloaded and opened with a tap.
+- Albums: photos and videos sent together are one message with a grid; swipe through them full screen.
+- YouTube links with a preview. When Telegram gives none, the picture and the title are taken from YouTube itself
+  (the app then contacts i.ytimg.com and youtube.com; not in chats where photos are hidden).
+- Storage: how much downloaded media take up, a size limit and how long to keep them (off by default), clearing.
 - One long-press menu for everything a message offers, including who read it.
 - "Мемасно/репостная" (media digest): a chat's photos, videos, GIFs, links and forwards for the last N hours or
   days, with "seen" marks.
@@ -76,8 +83,15 @@ with your own key, add the repository secrets `RELEASE_KEYSTORE_BASE64` (the key
 - Чат: выход свайпом вправо (как в Telegram) или жестом «назад»; ответы и цитаты (свайп влево, двойной тап или
   меню); реакции; пересылка в несколько чатов с комментарием; редактирование (стёртый текст → предложение
   удалить); удаление; закрепление и панель закреплённых; поиск по чату; переход к упоминаниям / реакциям / вниз;
-  «@»-подсказки участников; форматирование выделенного текста; отправка фото из галереи; эмодзи, стикеры (наборы,
-  избранное, недавние), GIF (сохранённые и поиск через @gif); превью ссылок на YouTube.
+  «@»-подсказки участников; форматирование выделенного текста; эмодзи, стикеры (наборы, избранное, недавние),
+  GIF (сохранённые и поиск через @gif).
+- Картинки и файлы (📎): сразу несколько, с подписью и предпросмотром. Картинки уходят сжатыми фото и альбомами или
+  файлами без сжатия; файлы — как есть, до 2 ГБ (с Premium до 4 ГБ). Виден ход отправки, её можно отменить;
+  полученные файлы скачиваются и открываются нажатием.
+- Альбомы: фото и видео, отправленные вместе, — одно сообщение с сеткой; на весь экран они листаются.
+- Ссылки на YouTube с превью. Если Telegram его не даёт, картинка и название берутся с самого YouTube (приложение
+  обращается к i.ytimg.com и youtube.com; кроме чатов, где фото скрыты).
+- Память: сколько занимают скачанные медиа, предельный размер и срок хранения (по умолчанию выключены), очистка.
 - Одно меню на долгое нажатие для всего, что можно сделать с сообщением, включая «кто прочитал».
 - «Мемасно/репостная»: фото, видео, GIF, ссылки и репосты чата за N часов/дней, отметки «просмотрено».
 - Zen: скрытие фото / видео / стикеров и репостов у выбранных контактов и в группах, игнор-лист источников

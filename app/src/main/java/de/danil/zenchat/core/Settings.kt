@@ -71,6 +71,10 @@ data class Settings(
     val digestSeenFilter: SeenFilter = SeenFilter.All,
     /** Photos and avatars in full color on that screen (elsewhere they stay muted). */
     val digestColor: Boolean = false,
+    /** Downloaded photos, videos and files take up at most this many MB, the oldest are deleted; 0 = no limit. */
+    val cacheLimitMb: Int = 0,
+    /** Downloaded media older than this many days are deleted; 0 = kept always. */
+    val keepMediaDays: Int = 0,
 ) {
     fun toJson(): String = JSONObject().apply {
         put("version", VERSION)
@@ -103,6 +107,8 @@ data class Settings(
         put("digestUnit", digestUnit.name)
         put("digestSeenFilter", digestSeenFilter.name)
         put("digestColor", digestColor)
+        put("cacheLimitMb", cacheLimitMb)
+        put("keepMediaDays", keepMediaDays)
     }.toString()
 
     companion object {
@@ -161,6 +167,8 @@ data class Settings(
                 digestUnit = enum("digestUnit", DigestUnit.entries.toTypedArray(), d.digestUnit),
                 digestSeenFilter = enum("digestSeenFilter", SeenFilter.entries.toTypedArray(), d.digestSeenFilter),
                 digestColor = bool("digestColor", d.digestColor),
+                cacheLimitMb = o.optInt("cacheLimitMb", d.cacheLimitMb).coerceAtLeast(0),
+                keepMediaDays = o.optInt("keepMediaDays", d.keepMediaDays).coerceAtLeast(0),
             )
         }
     }

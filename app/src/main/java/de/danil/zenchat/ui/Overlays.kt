@@ -3,8 +3,11 @@ package de.danil.zenchat.ui
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -13,10 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -39,7 +46,8 @@ import coil3.compose.AsyncImage
 import org.drinkless.tdlib.TdApi
 import java.io.File
 
-class PhotoRequest(val sizes: List<TdApi.PhotoSize>, val preview: String?, val muted: Boolean)
+/** One photo or an album's: opened at [start], of which [preview] is already on the phone. */
+class PhotoRequest(val photos: List<List<TdApi.PhotoSize>>, val start: Int, val preview: String?, val muted: Boolean)
 class VideoRequest(val video: TdApi.Video, val muted: Boolean)
 
 /** Full-screen things over the whole app: the photo viewer and the video player. */
@@ -56,28 +64,74 @@ fun OverlayHost() {
 
 /**
  * Full-size photo: the largest size Telegram has, fit to the screen. Pinch to zoom, drag to move a zoomed photo,
- * double tap zooms in / back; muted photos stay muted here too, color only on request.
+ * double tap zooms in / back; a swipe goes through the album. Muted photos stay muted here too, color only on request.
  */
 @Composable
 private fun PhotoViewer(req: PhotoRequest, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
-    val full = rememberLocalPath(req.sizes.lastOrNull()?.photo, true, 32)
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val pager = rememberPagerState(req.start) { req.photos.size }
+    val zoom = remember { ZoomState() }
     var color by remember { mutableStateOf(!req.muted) }
-    val src = full ?: req.preview
+    LaunchedEffect(pager.currentPage) { zoom.reset() }
+    Box(Modifier.fillMaxSize().background(Color(0xF0000000))) {
+        HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = zoom.scale == 1f) { page ->
+            PhotoPage(
+                req.photos[page], if (page == req.start) req.preview else null, color,
+                if (page == pager.currentPage) zoom else null, onClose,
+            )
+        }
+        if (req.photos.size > 1) Text(
+            "${pager.currentPage + 1} из ${req.photos.size}", color = Color.White,
+            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(16.dp),
+        )
+        Row(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            if (req.muted) TextButton(onClick = { color = !color }) { Text(if (color) "Приглушить" else "В цвете", color = Color.White) }
+            if (zoom.scale != 1f) TextButton(onClick = zoom::reset) { Text("100%", color = Color.White) }
+            TextButton(onClick = onClose) { Text("✕ Закрыть", color = Color.White) }
+        }
+    }
+}
+
+private class ZoomState {
+    var scale by mutableFloatStateOf(1f)
+    var offset by mutableStateOf(Offset.Zero)
+    fun reset() {
+        scale = 1f
+        offset = Offset.Zero
+    }
+}
+
+/** [zoom] is null for the neighbors of the page being looked at. */
+@Composable
+private fun PhotoPage(sizes: List<TdApi.PhotoSize>, preview: String?, color: Boolean, zoom: ZoomState?, onClose: () -> Unit) {
+    val full = rememberLocalPath(sizes.lastOrNull()?.photo, true, 32)
+    val medium = rememberLocalPath(mediumSize(sizes)?.photo, preview == null, 32)
+    val src = full ?: preview ?: medium
     Box(
-        Modifier.fillMaxSize().background(Color(0xF0000000))
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    zoom = (zoom * gestureZoom).coerceIn(1f, 8f)
-                    offset = if (zoom <= 1f) Offset.Zero else offset + pan
+        Modifier.fillMaxSize()
+            .pointerInput(zoom) {
+                if (zoom == null) return@pointerInput
+                // One finger on a photo that isn't zoomed is left to the pager.
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        if (zoom.scale > 1f || event.changes.count { it.pressed } > 1) {
+                            zoom.scale = (zoom.scale * event.calculateZoom()).coerceIn(1f, 8f)
+                            zoom.offset = if (zoom.scale <= 1f) Offset.Zero else zoom.offset + event.calculatePan()
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(zoom) {
+                if (zoom == null) return@pointerInput
                 detectTapGestures(
-                    onDoubleTap = { if (zoom == 1f) zoom = 2.5f else { zoom = 1f; offset = Offset.Zero } },
-                    onTap = { if (zoom == 1f) onClose() },
+                    onDoubleTap = { if (zoom.scale == 1f) zoom.scale = 2.5f else zoom.reset() },
+                    onTap = { if (zoom.scale == 1f) onClose() },
                 )
             },
         contentAlignment = Alignment.Center,
@@ -86,22 +140,15 @@ private fun PhotoViewer(req: PhotoRequest, onClose: () -> Unit) {
             AsyncImage(
                 File(src), null,
                 Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom; scaleY = zoom; translationX = offset.x; translationY = offset.y
+                    if (zoom == null) return@graphicsLayer
+                    scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.offset.x; translationY = zoom.offset.y
                 },
                 contentScale = ContentScale.Fit,
                 colorFilter = if (color) null else mutedMediaFilter(true),
             )
         } else Text("Загрузка…", color = Color.White)
         if (full == null && src != null) {
-            Text("загружается в полном качестве…", color = Color(0xCCFFFFFF), modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp))
-        }
-        Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            if (req.muted) TextButton(onClick = { color = !color }) { Text(if (color) "Приглушить" else "В цвете", color = Color.White) }
-            if (zoom != 1f) TextButton(onClick = { zoom = 1f; offset = Offset.Zero }) { Text("100%", color = Color.White) }
-            TextButton(onClick = onClose) { Text("✕ Закрыть", color = Color.White) }
+            Text("загружается в полном качестве…", color = Color(0xCCFFFFFF), modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 44.dp))
         }
     }
 }

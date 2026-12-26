@@ -31,11 +31,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,14 +48,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.danil.zenchat.BuildConfig
+import de.danil.zenchat.core.CACHE_LIMITS_MB
 import de.danil.zenchat.core.ChatRule
 import de.danil.zenchat.core.Contrast
 import de.danil.zenchat.core.GroupNotifyMode
+import de.danil.zenchat.core.KEEP_MEDIA_DAYS
 import de.danil.zenchat.core.Palette
 import de.danil.zenchat.core.Settings
 import de.danil.zenchat.core.WALLPAPERS
 import de.danil.zenchat.core.ZOOM_STEPS
+import de.danil.zenchat.core.cacheLimitLabel
+import de.danil.zenchat.core.cacheLimitStep
+import de.danil.zenchat.core.fileSizeText
 import de.danil.zenchat.core.nextZoom
 import de.danil.zenchat.core.nothingHidden
 import de.danil.zenchat.core.themeById
@@ -68,7 +77,7 @@ private val GROUP_MODES = listOf(
     GroupNotifyMode.Off to "Не уведомлять",
 )
 
-private val TABS = listOf("zen" to "Zen", "look" to "Оформление", "chats" to "Чаты", "notify" to "Уведомления", "app" to "Приложение")
+private val TABS = listOf("zen" to "Zen", "look" to "Оформление", "chats" to "Чаты", "notify" to "Уведомления", "storage" to "Память", "app" to "Приложение")
 
 /** The tab last opened, kept while the app runs. */
 private var lastTab by mutableStateOf("zen")
@@ -109,6 +118,7 @@ fun SettingsScreen(onClose: () -> Unit) {
                 "look" -> LookTab()
                 "chats" -> ChatsTab()
                 "notify" -> NotifyTab()
+                "storage" -> StorageTab()
                 "app" -> AppTab()
                 else -> ZenTab()
             }
@@ -124,7 +134,7 @@ private fun H3(text: String) = Text(text, color = zen.text, fontWeight = FontWei
 private fun Hint(text: String) = Text(text, color = zen.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp))
 
 @Composable
-private fun CheckRow(checked: Boolean, label: String, hint: String? = null, onChange: (Boolean) -> Unit) {
+fun CheckRow(checked: Boolean, label: String, hint: String? = null, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, onChange, colors = CheckboxDefaults.colors(checkedColor = zen.accent, checkmarkColor = zen.onAccent))
         Column(Modifier.weight(1f)) {
@@ -353,6 +363,49 @@ private fun SoundPicker(sounds: List<Sound>, value: String, onChange: (String) -
         }
         SmallButton("▶ Прослушать", enabled = value.isNotEmpty()) { app.notifier.play(value) }
     }
+}
+
+/** Like Telegram's "Использование памяти": what downloads take up, the size limit, how long they stay, clearing. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StorageTab() {
+    val s = LocalSettings.current
+    val usage by app.storage.usage.collectAsStateWithLifecycle()
+    val clearing by app.storage.clearing.collectAsStateWithLifecycle()
+    var confirm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { app.storage.refresh() }
+
+    H3("Сейчас на телефоне")
+    val u = usage
+    if (u == null) Text("Считаю…", color = zen.muted)
+    else {
+        Text("Фото, видео и файлы: ${fileSizeText(u.media).ifEmpty { "пусто" }}", color = zen.text)
+        Text("Аватарки, стикеры и миниатюры: ${fileSizeText(u.service).ifEmpty { "пусто" }}", color = zen.text)
+    }
+    if (confirm) {
+        Text("Удалить с телефона всё скачанное? В Telegram всё останется и загрузится снова, когда понадобится.", color = zen.text, modifier = Modifier.padding(top = 6.dp))
+        Row {
+            SmallButton("Удалить", danger = true) { confirm = false; app.storage.clearAll() }
+            SmallButton("Отмена") { confirm = false }
+        }
+    } else SmallButton(if (clearing) "Очищаю…" else "Очистить кеш", danger = true, enabled = !clearing && (u == null || u.total > 0)) { confirm = true }
+
+    // The slider moves freely; the limit changes (and old files go) only when it is let go.
+    var step by remember(s.cacheLimitMb) { mutableFloatStateOf(cacheLimitStep(s.cacheLimitMb).toFloat()) }
+    H3("Предельный размер: ${cacheLimitLabel(CACHE_LIMITS_MB[step.roundToInt()])}")
+    Slider(
+        step, { step = it },
+        onValueChangeFinished = { val mb = CACHE_LIMITS_MB[step.roundToInt()]; update { it.copy(cacheLimitMb = mb) } },
+        valueRange = 0f..CACHE_LIMITS_MB.lastIndex.toFloat(), steps = CACHE_LIMITS_MB.size - 2,
+        colors = SliderDefaults.colors(thumbColor = zen.accent, activeTrackColor = zen.accent, inactiveTrackColor = zen.line),
+    )
+    Hint("Когда фото, видео и файлы занимают больше, самые старые удаляются с телефона.")
+
+    H3("Хранить медиа")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((days, label) in KEEP_MEDIA_DAYS) Chip(label, s.keepMediaDays == days) { update { it.copy(keepMediaDays = days) } }
+    }
+    Hint("Скачанное раньше этого срока удаляется. Аватарки, стикеры и миниатюры остаются. Из Telegram ничего не удаляется: нужное загрузится снова.")
 }
 
 @Composable

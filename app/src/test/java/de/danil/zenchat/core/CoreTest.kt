@@ -113,7 +113,9 @@ class RendererTest {
         val size = (body as MessageBody.Photo).sizes[0]
         assertEquals(1280, size.width)
         assertEquals(640, size.height)
-        assertTrue(renderContent(doc("application/pdf"), RenderOptions(zen = false)) is MessageBody.Placeholder)
+        // Other files are cards with a name, never hidden: there is no picture in them.
+        assertTrue(renderContent(doc("application/pdf"), RenderOptions(zen = false)) is MessageBody.File)
+        assertTrue(renderContent(doc("application/pdf"), RenderOptions(zen = true)) is MessageBody.File)
         assertTrue(renderContent(doc("image/png"), RenderOptions(zen = true)) is MessageBody.Placeholder)
         assertTrue(renderContent(doc("image/png"), RenderOptions(zen = true, showMedia = true)) is MessageBody.Photo)
     }
@@ -303,6 +305,68 @@ class SendMediaTest {
         assertTrue(needsReencode("image/jpeg", 3_000_000, 4032, 3024))
         assertTrue(needsReencode("image/tiff", 100_000, 800, 600))
         assertTrue(needsReencode("image/heic", 100_000, 800, 600))
+        assertTrue(needsReencode("image/jpeg", 300_000, 1200, 800, rotated = true))
+        assertTrue(needsReencode("image/jpeg", 6_000_000, 2560, 1920))
+    }
+
+    @Test fun photoOrFile() {
+        assertEquals(SendAs.Photo, sendAs("image/jpeg", 4032, 3024, asFile = false))
+        assertEquals(SendAs.File, sendAs("image/jpeg", 4032, 3024, asFile = true))
+        assertEquals(SendAs.Animation, sendAs("image/gif", 300, 200, asFile = false))
+        assertEquals(SendAs.File, sendAs("application/pdf", 0, 0, asFile = false))
+        assertEquals(SendAs.File, sendAs("image/svg+xml", 100, 100, asFile = false))
+        // Unreadable, or too stretched for a photo.
+        assertEquals(SendAs.File, sendAs("image/png", 0, 0, asFile = false))
+        assertEquals(SendAs.Photo, sendAs("image/png", 100, 2000, asFile = false))
+        assertEquals(SendAs.File, sendAs("image/png", 100, 2001, asFile = false))
+    }
+
+    @Test fun albumsOfOneKind() {
+        fun split(s: String) = albums(s.toList()) {
+            when (it) { 'p' -> SendAs.Photo; 'g' -> SendAs.Animation; else -> SendAs.File }
+        }.map { it.joinToString("") }
+        assertEquals(emptyList<String>(), split(""))
+        assertEquals(listOf("ppp"), split("ppp"))
+        assertEquals(listOf("pppppppppp", "pp"), split("p".repeat(12)))
+        assertEquals(listOf("pp", "g", "g", "p"), split("ppggp"))
+        assertEquals(listOf("p", "ff", "p"), split("pffp"))
+        assertEquals(0, captionIndex(3, SendAs.Photo))
+        assertEquals(2, captionIndex(3, SendAs.File))
+    }
+
+    @Test fun scaling() {
+        assertEquals(2560 to 1920, fitInside(4032, 3024, 2560))
+        assertEquals(1920 to 2560, fitInside(3024, 4032, 2560))
+        assertEquals(800 to 600, fitInside(800, 600, 2560))
+        assertEquals(320 to 1, fitInside(100_000, 10, 320))
+    }
+
+    @Test fun names() {
+        assertEquals("Отчёт 1.pdf", uploadName("Отчёт 1.pdf", "file"))
+        assertEquals("passwd", uploadName("../../etc/passwd", "file"))
+        assertEquals("a.txt", uploadName("C:\\dir\\a.txt", "file"))
+        assertEquals("file", uploadName("..", "file"))
+        assertEquals("file", uploadName(" \n", "file"))
+        assertEquals("file", uploadName(null, "file"))
+        val long = uploadName("я".repeat(300) + ".docx", "file")
+        assertTrue(long.length <= 101 && long.endsWith(".docx"))
+    }
+
+    @Test fun sizes() {
+        assertEquals("", fileSizeText(0))
+        assertEquals("512 Б", fileSizeText(512))
+        assertEquals("340 КБ", fileSizeText(340 * 1024))
+        assertEquals("4,2 МБ", fileSizeText(4_400_000))
+        assertEquals("2 МБ", fileSizeText(2 * 1024 * 1024))
+        assertEquals("1 МБ", fileSizeText(1020 * 1024))
+        assertEquals("1,3 ГБ", fileSizeText(1_400_000_000))
+    }
+
+    @Test fun titles() {
+        assertEquals("Отправить фото", attachmentsTitle(1, photos = true))
+        assertEquals("Отправить 3 фото", attachmentsTitle(3, photos = true))
+        assertEquals("Отправить 2 файла", attachmentsTitle(2, photos = false))
+        assertEquals("Отправить 5 файлов", attachmentsTitle(5, photos = false))
     }
 }
 
@@ -452,6 +516,7 @@ class SettingsTest {
             hideMediaFromUserIds = listOf(1, 2), blockedForwards = listOf(BlockedSource("chat:-1", "Новости")),
             groupNotifyMode = GroupNotifyMode.All, contrast = Contrast.Soft, zoom = 1.25f, digestUnit = DigestUnit.Days,
             digestSeenFilter = SeenFilter.Unseen, theme = "telegram", wallpaper = "sky", filterChats = true,
+            cacheLimitMb = 2048, keepMediaDays = 7,
         )
         assertEquals(s, Settings.fromJson(s.toJson()))
     }
@@ -471,6 +536,33 @@ class YouTubeTest {
         assertFalse(isYouTubeUrl("https://notyoutube.com/watch"))
         assertFalse(isYouTubeUrl("https://example.com/?u=youtube.com"))
         assertFalse(isYouTubeUrl(null))
+    }
+
+    @Test fun ids() {
+        val id = "dQw4w9WgXcQ"
+        for (u in listOf(
+            "https://www.youtube.com/watch?v=$id", "https://youtu.be/$id?si=abc", "youtube.com/watch?v=$id&t=10s",
+            "https://m.youtube.com/watch?app=desktop&v=$id", "https://youtube.com/shorts/$id?feature=share", "youtu.be/$id",
+            "https://www.youtube.com/live/$id", "https://www.youtube-nocookie.com/embed/$id", "https://music.youtube.com/watch?v=$id&list=RD",
+        )) assertEquals(u, id, youTubeId(u))
+        for (u in listOf(
+            "https://www.youtube.com/@channel", "https://www.youtube.com/playlist?list=PL12345678901", "https://youtu.be/short",
+            "https://example.com/watch?v=$id", "https://notyoutube.com/watch?v=$id", "https://www.youtube.com/watch?list=x#v=$id",
+            "https://youtu.be/${id}x", null,
+        )) assertNull(u, youTubeId(u))
+    }
+
+    @Test fun linkInText() {
+        val url = TdApi.TextEntityTypeUrl()
+        assertEquals("https://youtu.be/dQw4w9WgXcQ", youTubeLink(ft("смотри youtu.be/dQw4w9WgXcQ", ent(7, 20, url))))
+        // Another link before it; a link behind a word.
+        assertEquals(
+            "https://youtu.be/dQw4w9WgXcQ",
+            youTubeLink(ft("ya.ru тут", ent(0, 5, url), ent(6, 3, TdApi.TextEntityTypeTextUrl("https://youtu.be/dQw4w9WgXcQ")))),
+        )
+        assertNull(youTubeLink(ft("ya.ru", ent(0, 5, url))))
+        assertNull(youTubeLink(ft("просто текст")))
+        assertNull(youTubeLink(null))
     }
 
     @Test fun durations() {
@@ -536,5 +628,90 @@ class ChatRulesTest {
         assertEquals("Аня, Петя", chosenSummary(listOf("Аня", "Петя"), 0, 0, ""))
         assertEquals("Аня, Петя и ещё 3 · 2 группы · 1 канал", chosenSummary(listOf("Аня", "Петя", "В", "Г", "Д"), 2, 1, ""))
         assertEquals("5 групп", chosenSummary(emptyList(), 5, 0, ""))
+    }
+}
+
+class AlbumTest {
+    private fun m(id: Long, album: Long, content: TdApi.MessageContent = photo()) = msg(content).apply { this.id = id; mediaAlbumId = album }
+    private fun rows(vararg list: TdApi.Message) = albumRows(list.toList()).map { r -> r.map { it.id } }
+
+    @Test fun neighborsMakeOneRow() {
+        assertEquals(emptyList<List<Long>>(), rows())
+        assertEquals(listOf(listOf(9L), listOf(8L, 7L, 6L), listOf(5L)), rows(m(9, 0), m(8, 1), m(7, 1, video()), m(6, 1), m(5, 0)))
+        // Two albums in a row; messages without an album never join.
+        assertEquals(listOf(listOf(4L, 3L), listOf(2L, 1L)), rows(m(4, 2), m(3, 2), m(2, 1), m(1, 1)))
+        assertEquals(listOf(listOf(2L), listOf(1L)), rows(m(2, 0), m(1, 0)))
+        // Files sent together stay separate messages.
+        assertEquals(listOf(listOf(2L), listOf(1L)), rows(m(2, 5, TdApi.MessageDocument()), m(1, 5, TdApi.MessageDocument())))
+    }
+
+    @Test fun mainMessage() {
+        assertEquals(1L, albumMain(listOf(m(3, 1), m(2, 1), m(1, 1))).id)
+        assertEquals(2L, albumMain(listOf(m(3, 1), m(2, 1, photo("подпись")), m(1, 1))).id)
+    }
+
+    @Test fun grid() {
+        assertEquals(listOf(2), mosaic(listOf(0.75f, 0.75f)))
+        assertEquals(listOf(1, 2), mosaic(listOf(1.5f, 1.5f, 1.5f)))
+        assertEquals(listOf(3), mosaic(listOf(0.75f, 0.75f, 0.75f)))
+        for (n in 1..10) for (r in listOf(0.6f, 1f, 1.8f)) {
+            val rows = mosaic(List(n) { r })
+            assertEquals(n, rows.sum())
+            assertTrue(rows.all { it in 1..3 })
+        }
+        assertEquals(emptyList<Int>(), mosaic(emptyList()))
+        assertEquals(1f, tileRatio(0, 0))
+        assertEquals(1.8f, tileRatio(5000, 100))
+    }
+
+    @Test fun hidden() {
+        assertEquals("[фото] ×2 [видео]", hiddenAlbumLabel(listOf("[фото]", "[видео]", "[фото]")))
+        assertEquals("[фото]", hiddenAlbumLabel(listOf("[фото]")))
+    }
+}
+
+class CacheTest {
+    @Test fun slider() {
+        assertEquals("500 МБ", cacheLimitLabel(500))
+        assertEquals("1 ГБ", cacheLimitLabel(1024))
+        assertEquals("20 ГБ", cacheLimitLabel(20480))
+        assertEquals("без ограничения", cacheLimitLabel(0))
+        for ((i, mb) in CACHE_LIMITS_MB.withIndex()) assertEquals(i, cacheLimitStep(mb))
+        assertEquals(CACHE_LIMITS_MB.indexOf(5120), cacheLimitStep(4000))
+        assertEquals(CACHE_LIMITS_MB.lastIndex, cacheLimitStep(1_000_000))
+    }
+
+    @Test fun nothingIsDeletedWithoutLimits() {
+        assertNull(cleanupRequest(0, 0))
+        assertEquals(0, Settings().cacheLimitMb)
+        assertEquals(0, Settings().keepMediaDays)
+    }
+
+    @Test fun limits() {
+        // -1 would mean TDLib's own defaults (100 MB, 23 hours), so the other limit is always written out.
+        val size = cleanupRequest(1024, 0)!!
+        assertEquals(1_073_741_824L, size.size)
+        assertEquals(Int.MAX_VALUE, size.ttl)
+        val age = cleanupRequest(0, 7)!!
+        assertEquals(7 * 86_400, age.ttl)
+        assertTrue(age.size > 1L shl 60)
+        for (r in listOf(size, age)) {
+            assertEquals(Int.MAX_VALUE, r.count)
+            assertTrue(r.immunityDelay > 0)
+            assertEquals(0, r.fileTypes.size)
+        }
+    }
+
+    @Test fun usage() {
+        fun part(type: TdApi.FileType, size: Long) = TdApi.StorageStatisticsByFileType(type, size, 1)
+        val s = TdApi.StorageStatistics(
+            0, 0,
+            arrayOf(TdApi.StorageStatisticsByChat(0, 0, 0, arrayOf(
+                part(TdApi.FileTypePhoto(), 10), part(TdApi.FileTypeVideo(), 100), part(TdApi.FileTypeDocument(), 1000),
+                part(TdApi.FileTypeSticker(), 5), part(TdApi.FileTypeProfilePhoto(), 2),
+            ))),
+        )
+        assertEquals(CacheUsage(1110, 7), cacheUsage(s))
+        assertEquals(1117, cacheUsage(s).total)
     }
 }

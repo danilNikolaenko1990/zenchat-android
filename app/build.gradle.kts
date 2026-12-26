@@ -24,8 +24,8 @@ android {
         applicationId = "de.danil.zenchat"
         minSdk = 33
         targetSdk = 37
-        versionCode = 13
-        versionName = "0.2.11"
+        versionCode = 14
+        versionName = "0.3.0"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("int", "TG_API_ID", tgApiId)
         buildConfigField("String", "TG_API_HASH", "\"$tgApiHash\"")

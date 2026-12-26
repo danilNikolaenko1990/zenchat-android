@@ -42,10 +42,10 @@ import org.drinkless.tdlib.TdApi
 
 /**
  * Forwarding like in Telegram: pick one or more chats (search by name), optionally add a comment, send. The message
- * arrives there as a forward ("Переслано из …"); the comment goes just before it, as Telegram does.
+ * (or the album) arrives there as a forward ("Переслано из …"); the comment goes just before it, as Telegram does.
  */
 @Composable
-fun ForwardScreen(message: TdApi.Message, onClose: () -> Unit) {
+fun ForwardScreen(messages: List<TdApi.Message>, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val scope = rememberCoroutineScope()
     val chats by store.chats.collectAsStateWithLifecycle()
@@ -77,8 +77,8 @@ fun ForwardScreen(message: TdApi.Message, onClose: () -> Unit) {
                 }
                 store.send(TdApi.ForwardMessages().apply {
                     this.chatId = chatId
-                    fromChatId = message.chatId
-                    messageIds = longArrayOf(message.id)
+                    fromChatId = messages[0].chatId
+                    messageIds = messages.map { it.id }.sorted().toLongArray()
                     sendCopy = false
                     removeCaption = false
                 })

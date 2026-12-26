@@ -1,9 +1,11 @@
 package de.danil.zenchat.ui
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import de.danil.zenchat.core.albumRows
 import de.danil.zenchat.td.TdException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -29,6 +31,8 @@ class ChatController(
 
     var messages by mutableStateOf<List<TdApi.Message>>(emptyList())
         private set
+    /** What the list shows, newest first: a message, or an album (see albumRows). */
+    val rows by derivedStateOf { albumRows(messages) }
     /** Answered messages by id, for the quotes over replies. */
     val replied = mutableStateMapOf<Long, TdApi.Message>()
     private var reachedStart = false

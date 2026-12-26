@@ -42,6 +42,9 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage
 import de.danil.zenchat.core.durationText
+import de.danil.zenchat.core.youTubeId
+import de.danil.zenchat.td.YouTube
+import de.danil.zenchat.td.download
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.LottieConstants
@@ -64,20 +67,28 @@ fun fitBox(width: Int, height: Int, max: Dp): DpSize {
 fun Modifier.trackVisible(onChange: (Boolean) -> Unit): Modifier =
     onGloballyPositioned { val b = it.boundsInWindow(); onChange(b.height > 0f && b.width > 0f) }
 
-/** Photo in a bubble: a medium size (the full one opens on tap), muted where photos are muted. */
+/** A bubble shows at most ~260 dp, so ~800 px (Telegram's "x" size) is plenty; the full size is loaded in the viewer. */
+fun mediumSize(sizes: List<TdApi.PhotoSize>) = sizes.firstOrNull { maxOf(it.width, it.height) >= 720 } ?: sizes.lastOrNull()
+
+/**
+ * Photo in a bubble: a medium size (the full one opens on tap), muted where photos are muted. In an album it is
+ * cropped to its [tile] of the grid, and [onOpen] (given the file shown here) opens the whole album.
+ */
 @Composable
-fun PhotoView(sizes: List<TdApi.PhotoSize>, muted: Boolean, max: Dp = 260.dp) {
-    // A bubble shows at most ~260 dp, so ~800 px (Telegram's "x" size) is plenty; the full size is loaded in the viewer.
-    val preferred = sizes.firstOrNull { maxOf(it.width, it.height) >= 720 } ?: sizes.lastOrNull()
+fun PhotoView(
+    sizes: List<TdApi.PhotoSize>, muted: Boolean, max: Dp = 260.dp, tile: DpSize? = null,
+    onOpen: (String?) -> Unit = { Overlays.photo = PhotoRequest(listOf(sizes), 0, it, muted) },
+) {
+    val preferred = mediumSize(sizes)
     // If a file can't be shown, step down to smaller sizes.
     val failed = remember { mutableStateListOf<Int>() }
     val size = if (failed.isEmpty()) preferred else sizes.reversed().firstOrNull { it.photo.id !in failed }
-    val box = fitBox(preferred?.width ?: 0, preferred?.height ?: 0, max)
+    val box = tile ?: fitBox(preferred?.width ?: 0, preferred?.height ?: 0, max)
     val path = rememberLocalPath(size?.photo)
     val dark = zen.dark
     Box(
-        Modifier.size(box).clip(RoundedCornerShape(10.dp)).background(zen.muted.copy(alpha = 0.12f))
-            .clickable(enabled = path != null) { Overlays.photo = PhotoRequest(sizes, path, muted) },
+        Modifier.size(box).clip(RoundedCornerShape(if (tile == null) 10.dp else 4.dp)).background(zen.muted.copy(alpha = 0.12f))
+            .clickable(enabled = path != null) { onOpen(path) },
         contentAlignment = Alignment.Center,
     ) {
         if (path != null) {
@@ -210,13 +221,13 @@ private fun duration(sec: Int) = "${sec / 60}:${(sec % 60).toString().padStart(2
  * before) and plays it full screen with the usual controls.
  */
 @Composable
-fun VideoView(video: TdApi.Video, muted: Boolean, max: Dp = 260.dp) {
-    val box = fitBox(if (video.width > 0) video.width else 16, if (video.height > 0) video.height else 9, max)
+fun VideoView(video: TdApi.Video, muted: Boolean, max: Dp = 260.dp, tile: DpSize? = null) {
+    val box = tile ?: fitBox(if (video.width > 0) video.width else 16, if (video.height > 0) video.height else 9, max)
     val thumbIsVideo = video.thumbnail?.format is TdApi.ThumbnailFormatMpeg4
     val thumb = rememberLocalPath(if (thumbIsVideo) null else video.thumbnail?.file)
     val dark = zen.dark
     Box(
-        Modifier.size(box).clip(RoundedCornerShape(10.dp)).background(Color(0xFF202020))
+        Modifier.size(box).clip(RoundedCornerShape(if (tile == null) 10.dp else 4.dp)).background(Color(0xFF202020))
             .clickable { Overlays.video = VideoRequest(video, muted) },
         contentAlignment = Alignment.Center,
     ) {
@@ -233,37 +244,56 @@ fun VideoView(video: TdApi.Video, muted: Boolean, max: Dp = 260.dp) {
 
 /**
  * A YouTube link as a video card: thumbnail with ▶ and duration, title and channel. A tap opens the video in the
- * YouTube app (or the browser).
+ * YouTube app (or the browser). What Telegram's preview lacks — or all of it, when there is none — comes from YouTube.
  */
 @Composable
-fun YouTubePreview(preview: TdApi.LinkPreview, showThumb: Boolean, muted: Boolean, max: Dp = 260.dp) {
+fun YouTubePreview(url: String, preview: TdApi.LinkPreview?, showThumb: Boolean, muted: Boolean, max: Dp = 260.dp) {
     val context = LocalContext.current
-    val (photo, duration) = when (val t = preview.type) {
+    val (photo, duration) = when (val t = preview?.type) {
         is TdApi.LinkPreviewTypeEmbeddedVideoPlayer -> t.thumbnail to t.duration
         is TdApi.LinkPreviewTypeVideo -> t.cover to (t.video?.duration ?: 0)
         is TdApi.LinkPreviewTypePhoto -> t.photo to 0
+        is TdApi.LinkPreviewTypeArticle -> t.photo to 0
         else -> null to 0
     }
     val sizes = photo?.sizes.orEmpty().toList()
-    val preferred = sizes.firstOrNull { maxOf(it.width, it.height) >= 480 } ?: sizes.lastOrNull()
-    val path = rememberLocalPath(preferred?.photo, enabled = showThumb && preferred != null)
+    val file = (sizes.firstOrNull { maxOf(it.width, it.height) >= 480 } ?: sizes.lastOrNull())?.photo
+    val id = youTubeId(url)
+    var picture by remember(url, file?.id) { mutableStateOf<String?>(null) }
+    var missing by remember(url, file?.id) { mutableStateOf(file == null && (id == null || YouTube.failedLately(id))) }
+    LaunchedEffect(url, file?.id, showThumb) {
+        if (!showThumb) return@LaunchedEffect
+        picture = store.download(file) ?: id?.let { YouTube.thumbnail(context, it) }
+        missing = picture == null
+    }
+    // Where photos are hidden nothing is asked from YouTube either.
+    val info by produceState<YouTube.Info?>(null, id, showThumb) {
+        if (showThumb && id != null && preview?.title.isNullOrEmpty()) value = YouTube.info(context, id)
+    }
+    val title = preview?.title.orEmpty().ifEmpty { info?.title.orEmpty() }
+    val author = preview?.author.orEmpty().ifEmpty { info?.author.orEmpty() }
+    val thumb = showThumb && !missing
+    // Nothing to add to the link itself: no such video, or no connection to YouTube.
+    if (preview == null && !thumb && title.isEmpty()) return
     val dark = zen.dark
     Column(
         Modifier.padding(top = 6.dp).width(max).clip(RoundedCornerShape(10.dp))
             .background(zen.accent.copy(alpha = 0.08f))
             .clickable {
                 runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(preview.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             },
     ) {
-        if (showThumb && preferred != null) {
+        if (thumb) {
             val box = DpSize(max, max * 9f / 16f)
             Box(Modifier.size(box).background(Color.Black), contentAlignment = Alignment.Center) {
-                if (path != null) AsyncImage(
-                    File(path), null, Modifier.size(box), contentScale = ContentScale.Crop,
-                    colorFilter = if (muted) mutedMediaFilter(dark) else null,
-                )
+                picture?.let {
+                    AsyncImage(
+                        File(it), null, Modifier.size(box), contentScale = ContentScale.Crop,
+                        colorFilter = if (muted) mutedMediaFilter(dark) else null, onError = { missing = true },
+                    )
+                }
                 Box(
                     Modifier.size(54.dp, 38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xE6FF0000)),
                     contentAlignment = Alignment.Center,
@@ -277,10 +307,10 @@ fun YouTubePreview(preview: TdApi.LinkPreview, showThumb: Boolean, muted: Boolea
         }
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(
-                "▶ " + preview.siteName.ifEmpty { "YouTube" }, color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                "▶ " + preview?.siteName.orEmpty().ifEmpty { "YouTube" }, color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             )
-            if (preview.title.isNotEmpty()) Text(preview.title, color = zen.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            if (preview.author.isNotEmpty()) Text(preview.author, color = zen.muted, fontSize = 13.sp, maxLines = 1)
+            if (title.isNotEmpty()) Text(title, color = zen.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (author.isNotEmpty()) Text(author, color = zen.muted, fontSize = 13.sp, maxLines = 1)
         }
     }
 }

@@ -9,6 +9,8 @@ sealed interface MessageBody {
     data class Sticker(val sticker: TdApi.Sticker) : MessageBody
     data class Animation(val animation: TdApi.Animation, val caption: String, val captionEntities: Array<TdApi.TextEntity>? = null) : MessageBody
     data class Video(val video: TdApi.Video, val caption: String, val captionEntities: Array<TdApi.TextEntity>? = null) : MessageBody
+    /** Any other file: its name and size, to download and open. */
+    data class File(val document: TdApi.Document, val caption: String, val captionEntities: Array<TdApi.TextEntity>? = null) : MessageBody
     data class Placeholder(val label: String, val caption: String = "", val captionEntities: Array<TdApi.TextEntity>? = null) : MessageBody
     data class Forwarded(val source: String) : MessageBody
 }
@@ -85,9 +87,12 @@ fun renderContent(content: TdApi.MessageContent?, o: RenderOptions): MessageBody
         is TdApi.MessageDocument -> {
             // A picture sent "as a file" (without compression) is shown like a photo.
             val doc = content.document
-            if (!hidePhotos && doc?.document != null && isImageMime(doc.mimeType)) {
-                MessageBody.Photo(listOf(imageDocumentSize(doc.document, doc.thumbnail)), caption, captionEntities)
-            } else ph("[файл: ${doc?.fileName.orEmpty()}]", caption)
+            when {
+                doc?.document == null -> ph(fileLabel(doc), caption)
+                !isImageMime(doc.mimeType) -> MessageBody.File(doc, caption, captionEntities)
+                hidePhotos -> ph(fileLabel(doc), caption)
+                else -> MessageBody.Photo(listOf(imageDocumentSize(doc.document, doc.thumbnail)), caption, captionEntities)
+            }
         }
         is TdApi.MessagePaidMedia -> ph("[платное медиа]", caption)
         is TdApi.MessagePoll -> ph("[опрос: ${content.poll?.question?.text.orEmpty()}]")
@@ -114,14 +119,14 @@ fun previewBody(body: MessageBody): String {
         is MessageBody.Sticker -> join(body.sticker.emoji, "стикер")
         is MessageBody.Animation -> join("[GIF]", maskSpoilers(body.caption, body.captionEntities))
         is MessageBody.Video -> join("[видео]", maskSpoilers(body.caption, body.captionEntities))
+        is MessageBody.File -> join(fileLabel(body.document), maskSpoilers(body.caption, body.captionEntities))
         is MessageBody.Placeholder -> join(body.label, maskSpoilers(body.caption, body.captionEntities))
         is MessageBody.Forwarded -> forwardNotice(body.source)
     }
     return s.replace('\n', ' ')
 }
 
-/** Image formats Android can show (SVG is left out: it's a document, not a picture, for our purposes). */
-private fun isImageMime(mime: String?) = !mime.isNullOrEmpty() && mime.startsWith("image/") && mime != "image/svg+xml"
+private fun fileLabel(doc: TdApi.Document?) = "[файл: ${doc?.fileName.orEmpty()}]"
 
 /**
  * The file of an image document as a photo size. Its real size isn't known before download, so the thumbnail

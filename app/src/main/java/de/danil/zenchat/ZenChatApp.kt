@@ -8,6 +8,7 @@ import de.danil.zenchat.data.RecentEmoji
 import de.danil.zenchat.data.SettingsStore
 import de.danil.zenchat.notify.Notifier
 import de.danil.zenchat.td.CredentialsStore
+import de.danil.zenchat.td.StorageCleaner
 import de.danil.zenchat.td.TelegramStore
 import de.danil.zenchat.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,8 @@ class ZenChatApp : Application() {
         private set
     lateinit var zen: ZenView
         private set
+    lateinit var storage: StorageCleaner
+        private set
 
     /**
      * "Active" = the app is on screen and in use. Only then it tells Telegram that the user is online, marks
@@ -57,6 +60,8 @@ class ZenChatApp : Application() {
         recentEmoji = RecentEmoji(this)
         store = TelegramStore(this, scope)
         zen = ZenView(store)
+        storage = StorageCleaner(this, store, settings, scope)
+        storage.start()
         notifier = Notifier(this, store, settings, { zen.preview(it, settings.value) }, { active.value })
         notifier.setup()
         credentials.load()?.let { boot(it) }

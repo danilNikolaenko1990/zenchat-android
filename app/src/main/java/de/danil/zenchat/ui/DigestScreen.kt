@@ -97,7 +97,7 @@ fun DigestScreen(
     /** A kind, everything (null), or the forwards of ignored sources (hidden from every other filter). */
     var filter by remember { mutableStateOf<DigestKind?>(null) }
     var ignoredFilter by remember { mutableStateOf(false) }
-    var forwarding by remember { mutableStateOf<TdApi.Message?>(null) }
+    var forwarding by remember { mutableStateOf<List<TdApi.Message>?>(null) }
     app.seen.version.collectAsStateWithLifecycle().value
 
     // Everything is shown here, whatever zen hides in the chat itself: the screen is opened to see the media.
