@@ -28,12 +28,13 @@ pictures, videos and forwards where they get in the way (Zen).
   and contacts, with a caption.
 - Albums: photos and videos sent together are one message with a grid; swipe through them full screen.
 - YouTube links with a preview. When Telegram gives none, the picture and the title are taken from YouTube itself
-  (the app then contacts i.ytimg.com and youtube.com; not in chats where photos are hidden).
+  (the app then contacts i.ytimg.com and youtube.com). For chosen contacts and chats there is a "Show preview"
+  button instead: nothing is loaded until it is tapped. Where videos are hidden, a link stays just a link.
 - Storage: how much downloaded media take up, a size limit and how long to keep them (off by default), clearing.
 - One long-press menu for everything a message offers, including who read it.
 - "Мемасно/репостная" (media digest): a chat's photos, videos, GIFs, links and forwards for the last N hours or
   days, with "seen" marks.
-- Zen: hide photos / videos / stickers and forwards from chosen contacts and in chosen groups; an ignore list of
+- Zen: hide photos / videos / stickers, YouTube previews and forwards from chosen contacts and in chosen groups; an ignore list of
   forward sources. Set in the settings, or for one chat in its ⋮ menu.
 - Look: 16 themes (light / dark follows the system), muted / normal / high-contrast colors, wallpapers, text size,
   muted photos and avatars, still GIFs.
@@ -95,11 +96,12 @@ with your own key, add the repository secrets `RELEASE_KEYSTORE_BASE64` (the key
   чаты, группы и контактам, с подписью.
 - Альбомы: фото и видео, отправленные вместе, — одно сообщение с сеткой; на весь экран они листаются.
 - Ссылки на YouTube с превью. Если Telegram его не даёт, картинка и название берутся с самого YouTube (приложение
-  обращается к i.ytimg.com и youtube.com; кроме чатов, где фото скрыты).
+  обращается к i.ytimg.com и youtube.com). Для выбранных контактов и чатов вместо превью — кнопка «Показать
+  превью»: пока её не нажали, ничего не загружается. Где скрыты видео, ссылка остаётся просто ссылкой.
 - Память: сколько занимают скачанные медиа, предельный размер и срок хранения (по умолчанию выключены), очистка.
 - Одно меню на долгое нажатие для всего, что можно сделать с сообщением, включая «кто прочитал».
 - «Мемасно/репостная»: фото, видео, GIF, ссылки и репосты чата за N часов/дней, отметки «просмотрено».
-- Zen: скрытие фото / видео / стикеров и репостов у выбранных контактов и в группах, игнор-лист источников
+- Zen: скрытие фото / видео / стикеров, превью YouTube и репостов у выбранных контактов и в группах, игнор-лист источников
   репостов. Настраивается в настройках или для одного чата в его меню ⋮.
 - Оформление: 16 тем (светлая/тёмная версия по системе), приглушённые / обычные / контрастные цвета, обои,
   размер текста, приглушение фото и аватарок, неподвижные GIF.

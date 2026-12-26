@@ -72,7 +72,6 @@ import de.danil.zenchat.core.forwardNotice
 import de.danil.zenchat.core.hiddenAlbumLabel
 import de.danil.zenchat.core.isBlockedForward
 import de.danil.zenchat.core.isJumboEmoji
-import de.danil.zenchat.core.isYouTubeUrl
 import de.danil.zenchat.core.mediaMuted
 import de.danil.zenchat.core.messageTime
 import de.danil.zenchat.core.mosaic
@@ -81,7 +80,6 @@ import de.danil.zenchat.core.readStatus
 import de.danil.zenchat.core.sameReaction
 import de.danil.zenchat.core.tileRatio
 import de.danil.zenchat.core.withBlocked
-import de.danil.zenchat.core.youTubeLink
 import kotlinx.coroutines.launch
 import org.drinkless.tdlib.TdApi
 import kotlin.math.roundToInt
@@ -284,13 +282,7 @@ private fun Body(m: TdApi.Message, settings: Settings, actions: BubbleActions, v
         is MessageBody.Text -> {
             if (isJumboEmoji(body.text)) Text(body.text, fontSize = 40.sp, lineHeight = 48.sp)
             else Formatted(body.text, body.entities)
-            val content = m.content as? TdApi.MessageText
-            // The thumbnail follows the zen rules for photos: hidden where photos are hidden, muted where muted.
-            val showThumb = !(settings.zenHidePhotos && app.zen.mediaHidden(m, settings))
-            val preview = content?.linkPreview?.takeIf { isYouTubeUrl(it.url) }
-            // Telegram may give no preview (turned off by the sender, or not made): then the first video link gets one.
-            val link = if (preview != null) preview.url else if (showThumb) remember(m) { youTubeLink(content?.text) } else null
-            if (link != null) YouTubePreview(link, preview, showThumb, muted)
+            body.youTube?.let { YouTubePreview(it, body.previewHidden, muted) }
         }
         is MessageBody.Photo -> {
             Box {

@@ -338,18 +338,49 @@ private val YOUTUBE_ID = Regex(
 /** The video's id in a YouTube link (watch, youtu.be, shorts, live, embed); null for channels, playlists, other sites. */
 fun youTubeId(url: String?): String? = url?.let { YOUTUBE_ID.find(it.trim())?.groupValues?.get(1) }
 
-/** The first link to a YouTube video in a message's text, with its scheme, or null. */
-fun youTubeLink(text: TdApi.FormattedText?): String? {
-    if (text == null) return null
-    for (e in text.entities.orEmpty()) {
+/** A YouTube video linked in a message: what its preview card shows. */
+class YouTubeVideo(
+    /** null for a channel or a playlist: there is only what Telegram gave. */
+    val id: String?,
+    /** The link as it was sent (keeps the start time and so on). */
+    val url: String,
+    /** From Telegram's link preview; empty when it gave none, then YouTube is asked. */
+    val title: String,
+    val author: String,
+    val duration: Int,
+    val sizes: List<TdApi.PhotoSize>,
+)
+
+/**
+ * The YouTube video to preview under a text message: the one Telegram made a link preview for, otherwise the first
+ * one linked. Links under a spoiler don't count: the picture would give them away.
+ */
+fun youTubeVideo(content: TdApi.MessageText): YouTubeVideo? {
+    val text = content.text?.text.orEmpty()
+    val entities = content.text?.entities.orEmpty()
+    val spoilers = entities.filter { it.type is TdApi.TextEntityTypeSpoiler }
+    val links = entities.filter { e -> spoilers.none { it.offset < e.offset + e.length && e.offset < it.offset + it.length } }.mapNotNull { e ->
         val url = when (val t = e.type) {
             is TdApi.TextEntityTypeTextUrl -> t.url
-            is TdApi.TextEntityTypeUrl -> text.text.substring(e.offset.coerceIn(0, text.text.length), (e.offset + e.length).coerceIn(0, text.text.length))
+            is TdApi.TextEntityTypeUrl -> text.substring(e.offset.coerceIn(0, text.length), (e.offset + e.length).coerceIn(0, text.length))
             else -> null
         }
-        if (youTubeId(url) != null) return if (url!!.contains("://")) url else "https://$url"
+        youTubeId(url)?.let { it to if ("://" in url!!) url else "https://$url" }
     }
-    return null
+    val preview = content.linkPreview
+    val previewId = youTubeId(preview?.url)
+    val (id, url) = links.firstOrNull { it.first == previewId } ?: links.firstOrNull()
+        // A channel, or a video behind some short link: Telegram knows better than the text.
+        ?: if (preview != null && spoilers.isEmpty() && isYouTubeUrl(preview.url)) previewId to preview.url else return null
+    if (preview == null || id != previewId) return YouTubeVideo(id, url, "", "", 0, emptyList())
+    val (photo, duration) = when (val t = preview.type) {
+        is TdApi.LinkPreviewTypeEmbeddedVideoPlayer -> t.thumbnail to t.duration
+        is TdApi.LinkPreviewTypeVideo -> t.cover to (t.video?.duration ?: 0)
+        is TdApi.LinkPreviewTypePhoto -> t.photo to 0
+        is TdApi.LinkPreviewTypeArticle -> t.photo to 0
+        else -> null to 0
+    }
+    return YouTubeVideo(id, url, preview.title.orEmpty(), preview.author.orEmpty(), duration, photo?.sizes.orEmpty().toList())
 }
 
 /** "4:05", "1:02:03". */

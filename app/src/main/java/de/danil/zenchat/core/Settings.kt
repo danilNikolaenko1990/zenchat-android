@@ -37,6 +37,10 @@ data class Settings(
     val hideForwardsFromUserIds: List<Long> = emptyList(),
     /** The same in these groups, for everyone's forwards. */
     val hideForwardsInChatIds: List<Long> = emptyList(),
+    /** YouTube previews from these people become a "Показать превью" button; nothing is loaded until it's tapped. */
+    val hidePreviewsFromUserIds: List<Long> = emptyList(),
+    /** The same in these groups, for everyone's messages. */
+    val hidePreviewsInChatIds: List<Long> = emptyList(),
     /** Channels / people whose forwards are always hidden, in every chat ("don't show again"). */
     val blockedForwards: List<BlockedSource> = emptyList(),
     /** Photos in these groups are always muted (grayish); elsewhere only in the muted color mode. */
@@ -85,6 +89,8 @@ data class Settings(
         put("zenHideStickers", zenHideStickers)
         put("hideForwardsFromUserIds", ids(hideForwardsFromUserIds))
         put("hideForwardsInChatIds", ids(hideForwardsInChatIds))
+        put("hidePreviewsFromUserIds", ids(hidePreviewsFromUserIds))
+        put("hidePreviewsInChatIds", ids(hidePreviewsInChatIds))
         put("blockedForwards", JSONArray().apply {
             blockedForwards.forEach { put(JSONObject().put("key", it.key).put("name", it.name)) }
         })
@@ -145,6 +151,8 @@ data class Settings(
                 zenHideStickers = bool("zenHideStickers", d.zenHideStickers),
                 hideForwardsFromUserIds = ids("hideForwardsFromUserIds", d.hideForwardsFromUserIds),
                 hideForwardsInChatIds = ids("hideForwardsInChatIds", d.hideForwardsInChatIds),
+                hidePreviewsFromUserIds = ids("hidePreviewsFromUserIds", d.hidePreviewsFromUserIds),
+                hidePreviewsInChatIds = ids("hidePreviewsInChatIds", d.hidePreviewsInChatIds),
                 blockedForwards = blocked,
                 muteMediaInChatIds = ids("muteMediaInChatIds", d.muteMediaInChatIds),
                 brightAvatars = bool("brightAvatars", d.brightAvatars),

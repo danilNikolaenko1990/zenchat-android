@@ -44,6 +44,9 @@ class ZenView(private val ctx: ZenContext) {
     fun forwardHidden(m: TdApi.Message, s: Settings) = m.forwardInfo != null &&
         (isBlockedForward(m.forwardInfo, s.blockedForwards) || chosenFor(m, s.hideForwardsFromUserIds, s.hideForwardsInChatIds))
 
+    /** Whether YouTube previews are behind a "Показать превью" button: the same rule with its own lists. */
+    fun previewHidden(m: TdApi.Message, s: Settings) = chosenFor(m, s.hidePreviewsFromUserIds, s.hidePreviewsInChatIds)
+
     private fun chosenFor(m: TdApi.Message, userIds: List<Long>, chatIds: List<Long>): Boolean {
         if (m.chatId in chatIds) return true
         val sender = (m.senderId as? TdApi.MessageSenderUser)?.userId ?: 0L
@@ -70,6 +73,7 @@ class ZenView(private val ctx: ZenContext) {
                 hidePhotos = hideMedia && s.zenHidePhotos,
                 hideVideos = hideMedia && s.zenHideVideos,
                 hideStickers = hideMedia && s.zenHideStickers,
+                hidePreviews = previewHidden(m, s),
                 forwardSource = if (m.forwardInfo != null) ctx.forwardSource(m.forwardInfo) else "",
             ),
         )
@@ -80,7 +84,8 @@ class ZenView(private val ctx: ZenContext) {
 
 /** Nothing is hidden anywhere: the app behaves like Telegram. */
 fun nothingHidden(s: Settings) = s.hideMediaFromUserIds.isEmpty() && s.hideMediaInChatIds.isEmpty() &&
-    s.hideForwardsFromUserIds.isEmpty() && s.hideForwardsInChatIds.isEmpty() && s.blockedForwards.isEmpty()
+    s.hideForwardsFromUserIds.isEmpty() && s.hideForwardsInChatIds.isEmpty() &&
+    s.hidePreviewsFromUserIds.isEmpty() && s.hidePreviewsInChatIds.isEmpty() && s.blockedForwards.isEmpty()
 
 /** Photos of a chat are muted (grayish): in the app's muted color mode, and always in the groups chosen for it. */
 fun mediaMuted(chatId: Long, s: Settings) = s.contrast == Contrast.Soft || chatId in s.muteMediaInChatIds
@@ -91,5 +96,7 @@ fun showEverything(s: Settings, includeIgnored: Boolean) = s.copy(
     hideMediaInChatIds = emptyList(),
     hideForwardsFromUserIds = emptyList(),
     hideForwardsInChatIds = emptyList(),
+    hidePreviewsFromUserIds = emptyList(),
+    hidePreviewsInChatIds = emptyList(),
     blockedForwards = if (includeIgnored) emptyList() else s.blockedForwards,
 )

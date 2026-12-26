@@ -573,17 +573,77 @@ class YouTubeTest {
         )) assertNull(u, youTubeId(u))
     }
 
-    @Test fun linkInText() {
+    private val a = "https://youtu.be/dQw4w9WgXcQ"
+    private val b = "https://youtu.be/aaaaaaaaaaa"
+    private fun links(vararg urls: String) = text(urls.joinToString(" "), *urls.mapIndexed { i, u ->
+        ent(urls.take(i).sumOf { it.length + 1 }, u.length, TdApi.TextEntityTypeUrl())
+    }.toTypedArray())
+    private fun preview(url: String, title: String, type: TdApi.LinkPreviewType? = null) =
+        TdApi.LinkPreview().apply { this.url = url; this.title = title; this.type = type }
+
+    @Test fun videoInText() {
         val url = TdApi.TextEntityTypeUrl()
-        assertEquals("https://youtu.be/dQw4w9WgXcQ", youTubeLink(ft("смотри youtu.be/dQw4w9WgXcQ", ent(7, 20, url))))
+        assertEquals(a, youTubeVideo(text("смотри youtu.be/dQw4w9WgXcQ", ent(7, 20, url)))?.url)
         // Another link before it; a link behind a word.
-        assertEquals(
-            "https://youtu.be/dQw4w9WgXcQ",
-            youTubeLink(ft("ya.ru тут", ent(0, 5, url), ent(6, 3, TdApi.TextEntityTypeTextUrl("https://youtu.be/dQw4w9WgXcQ")))),
-        )
-        assertNull(youTubeLink(ft("ya.ru", ent(0, 5, url))))
-        assertNull(youTubeLink(ft("просто текст")))
-        assertNull(youTubeLink(null))
+        assertEquals(a, youTubeVideo(text("ya.ru тут", ent(0, 5, url), ent(6, 3, TdApi.TextEntityTypeTextUrl(a))))?.url)
+        assertNull(youTubeVideo(text("ya.ru", ent(0, 5, url))))
+        assertNull(youTubeVideo(text("просто текст")))
+        assertNull(youTubeVideo(TdApi.MessageText()))
+    }
+
+    @Test fun videoFromTelegramsPreview() {
+        val size = TdApi.PhotoSize().apply { width = 480; height = 360 }
+        val player = TdApi.LinkPreviewTypeEmbeddedVideoPlayer().apply {
+            thumbnail = TdApi.Photo().apply { sizes = arrayOf(size) }
+            duration = 65
+        }
+        val v = youTubeVideo(links(a).apply { linkPreview = preview("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Ролик", player) })!!
+        assertEquals(listOf(a, "Ролик", 65, listOf(size)), listOf(v.url, v.title, v.duration, v.sizes))
+        // Without a picture.
+        val bare = youTubeVideo(links(a).apply { linkPreview = preview(a, "Ролик", TdApi.LinkPreviewTypeEmbeddedVideoPlayer()) })!!
+        assertEquals("Ролик" to 0, bare.title to bare.sizes.size)
+        // The previewed video, else the first one; a preview of some other site says nothing about the video.
+        assertEquals("dQw4w9WgXcQ", youTubeVideo(links(a, b))?.id)
+        assertEquals("aaaaaaaaaaa", youTubeVideo(links(a, b).apply { linkPreview = preview(b, "Второй") })?.id)
+        assertEquals("", youTubeVideo(links(a).apply { linkPreview = preview("https://example.com", "Сайт") })?.title)
+        // A channel, or a video behind a short link: only from Telegram.
+        val channel = youTubeVideo(text("канал").apply { linkPreview = preview("https://www.youtube.com/@channel", "Канал") })!!
+        assertEquals(null to "Канал", channel.id to channel.title)
+    }
+
+    @Test fun spoilersAreKept() {
+        val m = text(a, ent(0, a.length, TdApi.TextEntityTypeUrl()), ent(0, a.length, TdApi.TextEntityTypeSpoiler()))
+        assertNull(youTubeVideo(m))
+        assertNull(youTubeVideo(m.apply { linkPreview = preview(a, "Ролик") }))
+    }
+
+    @Test fun hiddenPreviews() {
+        fun body(o: RenderOptions) = renderContent(links(a), o) as MessageBody.Text
+        assertEquals("dQw4w9WgXcQ" to false, body(RenderOptions(zen = false)).let { it.youTube?.id to it.previewHidden })
+        // Where videos are hidden there is just the link, unless previews wait behind the button.
+        assertNull(body(RenderOptions(zen = false, hideVideos = true)).youTube)
+        assertNull(body(RenderOptions(zen = true)).youTube)
+        assertEquals("dQw4w9WgXcQ" to true, body(RenderOptions(zen = false, hideVideos = true, hidePreviews = true)).let { it.youTube?.id to it.previewHidden })
+        // Me 1, Anya 7 (the private chat has her id), Boris 8, groups -5 and -6.
+        val zen = ZenView(object : ZenContext {
+            override val myUserId = 1L
+            override fun privateUserOf(chatId: Long) = maxOf(chatId, 0)
+            override fun forwardSource(forwardInfo: TdApi.MessageForwardInfo?) = ""
+        })
+        fun hidden(chat: Long, from: Long, s: Settings) = (zen.view(TdApi.Message().apply {
+            chatId = chat
+            senderId = TdApi.MessageSenderUser(from)
+            content = links(a)
+        }, s) as MessageBody.Text).previewHidden
+        val anya = Settings(hidePreviewsFromUserIds = listOf(7))
+        assertEquals(listOf(true, true, true), listOf(hidden(7, 7, anya), hidden(-5, 7, anya), hidden(7, 1, anya)))
+        assertEquals(listOf(false, false), listOf(hidden(-5, 8, anya), hidden(-5, 1, anya)))
+        val group = Settings(hidePreviewsInChatIds = listOf(-5))
+        assertEquals(listOf(true, false, false), listOf(hidden(-5, 8, group), hidden(-6, 8, group), hidden(7, 7, group)))
+        val s = Settings(hidePreviewsFromUserIds = listOf(7), hidePreviewsInChatIds = listOf(-5))
+        assertFalse(nothingHidden(s))
+        assertTrue(nothingHidden(showEverything(s, includeIgnored = false)))
+        assertEquals(s, Settings.fromJson(s.toJson()))
     }
 
     @Test fun durations() {
@@ -639,7 +699,7 @@ class ChatRulesTest {
     }
 
     @Test fun rulesByKind() {
-        assertEquals(listOf(ChatRule.HideMedia, ChatRule.HideForwards), rulesFor(ChatKind.Private))
+        assertEquals(listOf(ChatRule.HideMedia, ChatRule.HideForwards, ChatRule.HidePreviews), rulesFor(ChatKind.Private))
         assertEquals(ChatRule.entries, rulesFor(ChatKind.Group))
         assertFalse(ChatRule.ShowInList in rulesFor(ChatKind.Channel))
     }

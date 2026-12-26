@@ -4,7 +4,11 @@ import org.drinkless.tdlib.TdApi
 
 /** What the UI shows in place of a message's content. */
 sealed interface MessageBody {
-    data class Text(val text: String, val entities: Array<TdApi.TextEntity>? = null) : MessageBody
+    data class Text(
+        val text: String, val entities: Array<TdApi.TextEntity>? = null,
+        /** The YouTube video linked in it, and whether its preview waits behind a button. */
+        val youTube: YouTubeVideo? = null, val previewHidden: Boolean = false,
+    ) : MessageBody
     data class Photo(val sizes: List<TdApi.PhotoSize>, val caption: String, val captionEntities: Array<TdApi.TextEntity>? = null) : MessageBody
     data class Sticker(val sticker: TdApi.Sticker) : MessageBody
     data class Animation(val animation: TdApi.Animation, val caption: String, val captionEntities: Array<TdApi.TextEntity>? = null) : MessageBody
@@ -30,6 +34,8 @@ data class RenderOptions(
     val hidePhotos: Boolean? = null,
     val hideVideos: Boolean? = null,
     val hideStickers: Boolean? = null,
+    /** YouTube previews wait behind a button. */
+    val hidePreviews: Boolean = false,
 )
 
 const val FORWARD_NOTICE = "↪ репост"
@@ -67,7 +73,11 @@ fun renderContent(content: TdApi.MessageContent?, o: RenderOptions): MessageBody
         MessageBody.Placeholder(label, c, if (c.isNotEmpty()) captionEntities else null)
     return when (content) {
         null -> ph("[сообщение]")
-        is TdApi.MessageText -> MessageBody.Text(content.text?.text.orEmpty(), ents(content.text))
+        // Where videos are hidden, a YouTube link stays just a link; where previews are, there is a button to show it.
+        is TdApi.MessageText -> MessageBody.Text(
+            content.text?.text.orEmpty(), ents(content.text),
+            if (hideVideos && !o.hidePreviews) null else youTubeVideo(content), o.hidePreviews,
+        )
         // A message of a single emoji arrives as its own type (Telegram animates it); show the emoji itself.
         is TdApi.MessageAnimatedEmoji -> MessageBody.Text(content.emoji.orEmpty())
         is TdApi.MessagePhoto ->

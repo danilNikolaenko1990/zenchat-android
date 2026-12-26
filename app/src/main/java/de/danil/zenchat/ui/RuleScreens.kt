@@ -59,6 +59,10 @@ private fun textsOf(rule: ChatRule) = when (rule) {
     ChatRule.HideForwards -> RuleTexts(
         "Скрывать репосты", "У этих людей и в этих чатах вместо репостов — строка «↪ репост».", "никого",
     )
+    ChatRule.HidePreviews -> RuleTexts(
+        "Скрывать превью YouTube",
+        "У этих людей и в этих чатах вместо превью видео — кнопка «Показать превью». Пока её не нажали, ничего не загружается.", "никого",
+    )
     ChatRule.MuteMedia -> RuleTexts(
         "Приглушать фото", "В этих чатах фото приглушены всегда, при любых цветах.", "нигде",
     )
@@ -279,6 +283,7 @@ fun ChatRuleItems(chat: ChatSummary) {
                         // Chosen by person, so it also works for their messages in groups.
                         ChatRule.HideMedia -> if (person) "Скрывать медиа этого человека" else "Скрывать медиа"
                         ChatRule.HideForwards -> if (person) "Скрывать репосты этого человека" else "Скрывать репосты"
+                        ChatRule.HidePreviews -> if (person) "Скрывать превью YouTube этого человека" else "Скрывать превью YouTube"
                         ChatRule.MuteMedia -> "Приглушать фото"
                         ChatRule.ShowInList -> "Показывать при включённом фильтре"
                     },

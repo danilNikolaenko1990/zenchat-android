@@ -163,10 +163,10 @@ private fun ZenTab() {
     )
     Spacer(Modifier.height(8.dp))
     if (confirmReset) {
-        Text("Очистить все списки ниже? Фото, видео и репосты станут видны везде.", color = zen.text)
+        Text("Очистить все списки ниже? Фото, видео, превью и репосты станут видны везде.", color = zen.text)
         Row {
             SmallButton("Очистить", danger = true) {
-                update { it.copy(hideMediaFromUserIds = emptyList(), hideMediaInChatIds = emptyList(), hideForwardsFromUserIds = emptyList(), hideForwardsInChatIds = emptyList(), blockedForwards = emptyList()) }
+                update { it.copy(hideMediaFromUserIds = emptyList(), hideMediaInChatIds = emptyList(), hideForwardsFromUserIds = emptyList(), hideForwardsInChatIds = emptyList(), hidePreviewsFromUserIds = emptyList(), hidePreviewsInChatIds = emptyList(), blockedForwards = emptyList()) }
                 confirmReset = false
             }
             SmallButton("Отмена") { confirmReset = false }
@@ -179,7 +179,7 @@ private fun ZenTab() {
                 .clickable(enabled = !plain) { confirmReset = true }.padding(14.dp),
         )
     }
-    Hint(if (plain) "Сейчас ничего не скрыто" else "Очищает все списки ниже: фото, видео, стикеры и репосты видны везде")
+    Hint(if (plain) "Сейчас ничего не скрыто" else "Очищает все списки ниже: фото, видео, стикеры, превью и репосты видны везде")
 
     H3("Скрывать медиа")
     Hint("Что скрывать у выбранных контактов и в выбранных чатах:")
@@ -187,6 +187,10 @@ private fun ZenTab() {
     CheckRow(s.zenHideVideos, "Скрывать видео") { v -> update { it.copy(zenHideVideos = v) } }
     CheckRow(s.zenHideStickers, "Скрывать стикеры и GIF") { v -> update { it.copy(zenHideStickers = v) } }
     RuleRow(ChatRule.HideMedia, "У кого скрывать") { page = Page.Rule(ChatRule.HideMedia) }
+
+    H3("Скрывать превью YouTube")
+    Hint("Вместо картинки и названия видео — кнопка «Показать превью»")
+    RuleRow(ChatRule.HidePreviews, "У кого скрывать") { page = Page.Rule(ChatRule.HidePreviews) }
 
     H3("Скрывать репосты")
     RuleRow(ChatRule.HideForwards, "У кого скрывать") { page = Page.Rule(ChatRule.HideForwards) }

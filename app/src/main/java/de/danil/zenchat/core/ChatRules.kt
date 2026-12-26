@@ -8,6 +8,7 @@ enum class ChatRule(
 ) {
     HideMedia(forPeople = true, forChannels = true),
     HideForwards(forPeople = true, forChannels = true),
+    HidePreviews(forPeople = true, forChannels = true),
     MuteMedia(forPeople = false, forChannels = true),
     /** Groups that stay visible when the chat filter is on; channels have their own tab. */
     ShowInList(forPeople = false, forChannels = false),
@@ -16,12 +17,14 @@ enum class ChatRule(
 fun Settings.peopleOf(rule: ChatRule): List<Long> = when (rule) {
     ChatRule.HideMedia -> hideMediaFromUserIds
     ChatRule.HideForwards -> hideForwardsFromUserIds
+    ChatRule.HidePreviews -> hidePreviewsFromUserIds
     ChatRule.MuteMedia, ChatRule.ShowInList -> emptyList()
 }
 
 fun Settings.chatsOf(rule: ChatRule): List<Long> = when (rule) {
     ChatRule.HideMedia -> hideMediaInChatIds
     ChatRule.HideForwards -> hideForwardsInChatIds
+    ChatRule.HidePreviews -> hidePreviewsInChatIds
     ChatRule.MuteMedia -> muteMediaInChatIds
     ChatRule.ShowInList -> visibleGroupIds
 }
@@ -29,12 +32,14 @@ fun Settings.chatsOf(rule: ChatRule): List<Long> = when (rule) {
 fun Settings.withPeople(rule: ChatRule, ids: List<Long>): Settings = when (rule) {
     ChatRule.HideMedia -> copy(hideMediaFromUserIds = ids)
     ChatRule.HideForwards -> copy(hideForwardsFromUserIds = ids)
+    ChatRule.HidePreviews -> copy(hidePreviewsFromUserIds = ids)
     ChatRule.MuteMedia, ChatRule.ShowInList -> this
 }
 
 fun Settings.withChats(rule: ChatRule, ids: List<Long>): Settings = when (rule) {
     ChatRule.HideMedia -> copy(hideMediaInChatIds = ids)
     ChatRule.HideForwards -> copy(hideForwardsInChatIds = ids)
+    ChatRule.HidePreviews -> copy(hidePreviewsInChatIds = ids)
     ChatRule.MuteMedia -> copy(muteMediaInChatIds = ids)
     ChatRule.ShowInList -> copy(visibleGroupIds = ids)
 }

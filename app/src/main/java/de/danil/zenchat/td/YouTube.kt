@@ -35,9 +35,15 @@ object YouTube {
     /** Whether asking for this video has just failed (then its card doesn't take up space while trying). */
     fun failedLately(id: String) = failed["$id.jpg"]?.let { System.currentTimeMillis() - it < RETRY_MS } ?: false
 
-    /** Path of the video's picture (480 × 360, the frame in the middle), or null. */
+    /** The user asks for the preview: try again, even if it has just failed. */
+    fun retry(id: String) {
+        failed -= "$id.jpg"
+        failed -= "$id.json"
+    }
+
+    /** Path of the video's picture, or null. Old videos have no 720p one: then 480 × 360, the frame in the middle. */
     suspend fun thumbnail(context: Context, id: String): String? =
-        load(context, "$id.jpg", "https://i.ytimg.com/vi/$id/hqdefault.jpg")?.path
+        load(context, "$id.jpg", "https://i.ytimg.com/vi/$id/hq720.jpg", "https://i.ytimg.com/vi/$id/hqdefault.jpg")?.path
 
     suspend fun info(context: Context, id: String): Info? {
         infos[id]?.let { return it }
@@ -48,12 +54,13 @@ object YouTube {
         }?.also { infos[id] = it }
     }
 
-    private suspend fun load(context: Context, name: String, url: String): File? = withContext(Dispatchers.IO) {
+    /** The first of [urls] that is there, kept as [name]. */
+    private suspend fun load(context: Context, name: String, vararg urls: String): File? = withContext(Dispatchers.IO) {
         val file = file(context, name)
         if (file.length() > 0) return@withContext file
         if (failed[name]?.let { System.currentTimeMillis() - it < RETRY_MS } == true) return@withContext null
         val bytes = try {
-            get(url)
+            urls.firstNotNullOfOrNull(::get)
         } catch (e: IOException) {
             null
         }

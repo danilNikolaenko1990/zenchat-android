@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +43,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage
 import de.danil.zenchat.core.durationText
-import de.danil.zenchat.core.youTubeId
+import de.danil.zenchat.core.YouTubeVideo
 import de.danil.zenchat.td.YouTube
 import de.danil.zenchat.td.download
 import com.airbnb.lottie.compose.LottieAnimation
@@ -242,50 +243,57 @@ fun VideoView(video: TdApi.Video, muted: Boolean, max: Dp = 260.dp, tile: DpSize
     }
 }
 
+/** The preview, or ([hidden]: chosen in the settings for this person or chat) a button that shows it. */
+@Composable
+fun YouTubePreview(video: YouTubeVideo, hidden: Boolean, muted: Boolean) {
+    var asked by rememberSaveable(video.url) { mutableStateOf(false) }
+    if (!hidden || asked) return YouTubeCard(video, muted, asked = hidden)
+    Text(
+        "▶ Показать превью", color = zen.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(zen.accent.copy(alpha = 0.08f))
+            .clickable {
+                video.id?.let(YouTube::retry)
+                asked = true
+            }.padding(horizontal = 12.dp, vertical = 8.dp),
+    )
+}
+
 /**
  * A YouTube link as a video card: thumbnail with ▶ and duration, title and channel. A tap opens the video in the
  * YouTube app (or the browser). What Telegram's preview lacks — or all of it, when there is none — comes from YouTube.
  */
 @Composable
-fun YouTubePreview(url: String, preview: TdApi.LinkPreview?, showThumb: Boolean, muted: Boolean, max: Dp = 260.dp) {
+private fun YouTubeCard(video: YouTubeVideo, muted: Boolean, asked: Boolean, max: Dp = 260.dp) {
     val context = LocalContext.current
-    val (photo, duration) = when (val t = preview?.type) {
-        is TdApi.LinkPreviewTypeEmbeddedVideoPlayer -> t.thumbnail to t.duration
-        is TdApi.LinkPreviewTypeVideo -> t.cover to (t.video?.duration ?: 0)
-        is TdApi.LinkPreviewTypePhoto -> t.photo to 0
-        is TdApi.LinkPreviewTypeArticle -> t.photo to 0
-        else -> null to 0
-    }
-    val sizes = photo?.sizes.orEmpty().toList()
-    val file = (sizes.firstOrNull { maxOf(it.width, it.height) >= 480 } ?: sizes.lastOrNull())?.photo
-    val id = youTubeId(url)
-    var picture by remember(url, file?.id) { mutableStateOf<String?>(null) }
-    var missing by remember(url, file?.id) { mutableStateOf(file == null && (id == null || YouTube.failedLately(id))) }
-    LaunchedEffect(url, file?.id, showThumb) {
-        if (!showThumb) return@LaunchedEffect
+    val id = video.id
+    val file = (video.sizes.firstOrNull { maxOf(it.width, it.height) >= 480 } ?: video.sizes.lastOrNull())?.photo
+    var picture by remember(video.url, file?.id) { mutableStateOf<String?>(null) }
+    var missing by remember(video.url, file?.id) { mutableStateOf(file == null && (id == null || YouTube.failedLately(id))) }
+    LaunchedEffect(video.url, file?.id) {
         picture = store.download(file) ?: id?.let { YouTube.thumbnail(context, it) }
         missing = picture == null
     }
-    // Where photos are hidden nothing is asked from YouTube either.
-    val info by produceState<YouTube.Info?>(null, id, showThumb) {
-        if (showThumb && id != null && preview?.title.isNullOrEmpty()) value = YouTube.info(context, id)
+    val info by produceState<YouTube.Info?>(null, id) {
+        if (id != null && video.title.isEmpty()) value = YouTube.info(context, id)
     }
-    val title = preview?.title.orEmpty().ifEmpty { info?.title.orEmpty() }
-    val author = preview?.author.orEmpty().ifEmpty { info?.author.orEmpty() }
-    val thumb = showThumb && !missing
-    // Nothing to add to the link itself: no such video, or no connection to YouTube.
-    if (preview == null && !thumb && title.isEmpty()) return
+    val title = video.title.ifEmpty { info?.title.orEmpty() }
+    val author = video.author.ifEmpty { info?.author.orEmpty() }
+    if (missing && title.isEmpty()) {
+        // No such video, or no connection to YouTube: the link in the text is enough, unless a tap asked for more.
+        if (asked) Text("Превью недоступно", color = zen.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+        return
+    }
     val dark = zen.dark
     Column(
         Modifier.padding(top = 6.dp).width(max).clip(RoundedCornerShape(10.dp))
             .background(zen.accent.copy(alpha = 0.08f))
             .clickable {
                 runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(video.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             },
     ) {
-        if (thumb) {
+        if (!missing) {
             val box = DpSize(max, max * 9f / 16f)
             Box(Modifier.size(box).background(Color.Black), contentAlignment = Alignment.Center) {
                 picture?.let {
@@ -298,8 +306,8 @@ fun YouTubePreview(url: String, preview: TdApi.LinkPreview?, showThumb: Boolean,
                     Modifier.size(54.dp, 38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xE6FF0000)),
                     contentAlignment = Alignment.Center,
                 ) { Text("▶", color = Color.White, fontSize = 20.sp) }
-                if (duration > 0) Text(
-                    durationText(duration), color = Color.White, fontSize = 12.sp,
+                if (video.duration > 0) Text(
+                    durationText(video.duration), color = Color.White, fontSize = 12.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
                         .clip(RoundedCornerShape(4.dp)).background(Color(0xB3000000)).padding(horizontal = 5.dp, vertical = 1.dp),
                 )
@@ -307,7 +315,7 @@ fun YouTubePreview(url: String, preview: TdApi.LinkPreview?, showThumb: Boolean,
         }
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(
-                "▶ " + preview?.siteName.orEmpty().ifEmpty { "YouTube" }, color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                "▶ YouTube", color = Color(0xFFE53935), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             )
             if (title.isNotEmpty()) Text(title, color = zen.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (author.isNotEmpty()) Text(author, color = zen.muted, fontSize = 13.sp, maxLines = 1)
