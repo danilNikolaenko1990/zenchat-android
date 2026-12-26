@@ -27,11 +27,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,35 +60,39 @@ data class AttachDraft(val items: List<Attachment>, val asFiles: Boolean) {
     val pictures get() = items.isNotEmpty() && items.all { it.isImage }
 }
 
-/** What to attach: pictures from the gallery or any files. */
+/** What to attach: pictures from the gallery, any files, or what is in the clipboard ([onPaste], if there is anything). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AttachMenu(onPhotos: () -> Unit, onFiles: () -> Unit, onClose: () -> Unit) {
+fun AttachMenu(onPhotos: () -> Unit, onFiles: () -> Unit, onPaste: (() -> Unit)?, onClose: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onClose, containerColor = zen.bg) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             MenuItem("🖼  Фото из галереи") { onClose(); onPhotos() }
             MenuItem("📄  Файл") { onClose(); onFiles() }
+            if (onPaste != null) MenuItem("📋  Вставить из буфера обмена") { onClose(); onPaste() }
         }
     }
 }
 
 /**
  * Before sending, like in Telegram: the picked pictures or files (any can be dropped, more can be added), a caption,
- * and for pictures the choice between compressed photos and files as they are.
+ * and for pictures the choice between compressed photos and files as they are. The caption starts with the text already
+ * typed in the chat and goes back there ([onClose]) when nothing is sent.
  */
 @Composable
 fun AttachScreen(
-    draft: AttachDraft, chatTitle: String, canSendPhotos: Boolean, error: String?,
-    caption: TextFieldValue, onCaption: (TextFieldValue) -> Unit,
-    onChange: (AttachDraft) -> Unit, onAdd: () -> Unit, onSend: () -> Unit, onClose: () -> Unit,
+    draft: AttachDraft, chatTitle: String, error: String?, typed: TextFieldValue,
+    onChange: (AttachDraft) -> Unit, onAdd: () -> Unit, onSend: (caption: String) -> Unit, onClose: (typed: TextFieldValue) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onClose)
+    val caption = remember { TextFieldState(typed.text, typed.selection) }
+    fun close() = onClose(TextFieldValue(caption.text.toString(), caption.selection))
+    BackHandler(onBack = ::close)
     val asPhotos = draft.pictures && !draft.asFiles
-    fun drop(a: Attachment) = (draft.items - a).let { if (it.isEmpty()) onClose() else onChange(draft.copy(items = it)) }
+    fun drop(a: Attachment) = (draft.items - a).let { if (it.isEmpty()) close() else onChange(draft.copy(items = it)) }
     // The empty pointerInput keeps touches from going through to the chat below.
-    Column(Modifier.fillMaxSize().background(zen.bg).pointerInput(Unit) {}.statusBarsPadding().navigationBarsPadding().imePadding()) {
+    Column(modifier.fillMaxSize().background(zen.bg).pointerInput(Unit) {}.statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconText("←", onClick = onClose)
+            IconText("←", onClick = ::close)
             Column(Modifier.weight(1f)) {
                 Text(attachmentsTitle(draft.items.size, asPhotos), color = zen.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 Text(chatTitle, color = zen.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -127,20 +134,21 @@ fun AttachScreen(
         }
         error?.let { Text(it, color = zen.error, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) }
         HorizontalDivider(color = zen.line)
-        if (draft.pictures && canSendPhotos) Box(Modifier.padding(horizontal = 4.dp)) {
+        if (draft.pictures) Box(Modifier.padding(horizontal = 4.dp)) {
             CheckRow(draft.asFiles, "Отправить файлом, без сжатия") { onChange(draft.copy(asFiles = it)) }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
             Box(Modifier.weight(1f).padding(vertical = 2.dp).chip(zen.inBubble, 18.dp).padding(horizontal = 12.dp, vertical = 10.dp)) {
                 if (caption.text.isEmpty()) Text("Добавить подпись…", color = zen.muted, fontSize = 16.sp)
                 BasicTextField(
-                    caption, onCaption, textStyle = TextStyle(color = zen.text, fontSize = 16.sp), cursorBrush = SolidColor(zen.accent), maxLines = 6,
+                    caption, textStyle = TextStyle(color = zen.text, fontSize = 16.sp), cursorBrush = SolidColor(zen.accent),
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), modifier = Modifier.fillMaxWidth(),
                 )
             }
             Spacer(Modifier.width(8.dp))
             Box(
-                Modifier.size(44.dp).clip(CircleShape).background(zen.accent).clickable(onClick = onSend),
+                Modifier.size(44.dp).clip(CircleShape).background(zen.accent).clickable { onSend(caption.text.toString()) },
                 contentAlignment = Alignment.Center,
             ) { Text("➤", color = zen.onAccent, fontSize = 20.sp) }
         }

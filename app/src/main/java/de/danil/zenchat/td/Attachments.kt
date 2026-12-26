@@ -31,7 +31,11 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /** A picture or a file picked on the phone, as the app it comes from describes it. */
-data class Attachment(val uri: Uri, val name: String, /** 0 if unknown. */ val size: Long, val mime: String) {
+data class Attachment(
+    val uri: Uri, val name: String, /** 0 if unknown. */ val size: Long, val mime: String,
+    /** The folder with our own copy of something pasted, deleted once it is sent. */
+    val pasted: File? = null,
+) {
     val isImage get() = isImageMime(mime)
 }
 
@@ -54,6 +58,28 @@ suspend fun readAttachment(context: Context, uri: Uri): Attachment = withContext
         ?: "application/octet-stream"
     val ext = types.getExtensionFromMimeType(mime)?.let { ".$it" }.orEmpty()
     Attachment(uri, uploadName(name, (if (isImageMime(mime)) "image" else "file") + ext), size, mime)
+}
+
+/**
+ * Something from the clipboard or the keyboard. It is copied at once: the right to read it ends as soon as something
+ * else is copied, or the keyboard lets go of it.
+ */
+suspend fun keepPasted(context: Context, uri: Uri): Attachment {
+    val a = readAttachment(context, uri)
+    return withContext(Dispatchers.IO) {
+        val folder = File(Uploads.dir(context), UUID.randomUUID().toString()).apply { mkdirs() }
+        try {
+            val file = File(folder, a.name)
+            copy(context, a, file, MAX_UPLOAD_BYTES * 2)
+            // Not every app says what it has copied: look into the file.
+            val mime = if (a.isImage) a.mime else BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                .also { BitmapFactory.decodeFile(file.path, it) }.outMimeType ?: a.mime
+            a.copy(uri = Uri.fromFile(file), size = file.length(), mime = mime, pasted = folder)
+        } catch (e: Exception) {
+            folder.deleteRecursively()
+            throw e
+        }
+    }
 }
 
 /** What happened: how many of the files went to Telegram, and what is wrong with the others. */
@@ -79,6 +105,8 @@ suspend fun TelegramStore.sendAttachments(
             } catch (e: Throwable) { // a huge picture may also run out of memory
                 errors += "${a.name}: ${e.message ?: e.javaClass.simpleName}"
                 null
+            } finally {
+                a.pasted?.deleteRecursively()
             }
         }
     }

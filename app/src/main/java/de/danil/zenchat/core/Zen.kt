@@ -58,9 +58,6 @@ class ZenView(private val ctx: ZenContext) {
         return user != 0L && user in userIds
     }
 
-    /** Pictures can be sent anywhere except where media are hidden. */
-    fun canSendMediaTo(chatId: Long, s: Settings) = !isChosenChat(chatId, s.hideMediaFromUserIds, s.hideMediaInChatIds)
-
     /** Renders a message with the user's zen settings and the forward's source name. */
     fun view(m: TdApi.Message, s: Settings): MessageBody {
         val hideMedia = mediaHidden(m, s)

@@ -1,13 +1,21 @@
 package de.danil.zenchat.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +36,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,6 +76,7 @@ import de.danil.zenchat.core.Markers
 import de.danil.zenchat.core.albumMain
 import de.danil.zenchat.core.albumRows
 import de.danil.zenchat.core.insertMention
+import de.danil.zenchat.core.isImageMime
 import de.danil.zenchat.core.isOnline
 import de.danil.zenchat.core.isSeen
 import de.danil.zenchat.core.linksToMentions
@@ -75,15 +86,20 @@ import de.danil.zenchat.core.mentionsToLinks
 import de.danil.zenchat.core.plural
 import de.danil.zenchat.core.statusText
 import de.danil.zenchat.core.wrapSelection
+import de.danil.zenchat.td.Attachment
+import de.danil.zenchat.td.keepPasted
 import de.danil.zenchat.td.readAttachment
 import de.danil.zenchat.td.sendAttachments
 import de.danil.zenchat.td.sendMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.drinkless.tdlib.TdApi
+import java.lang.ref.Reference
 import java.util.Date
+import kotlin.reflect.KProperty
 
 /** Formatting → markdown for the composer (**bold**, __italic__, ~~strike~~, ||spoiler||, `code`, [text](url)). */
 suspend fun toMarkdown(f: TdApi.FormattedText): String =
@@ -117,10 +133,25 @@ private fun rowKey(row: List<TdApi.Message>) = row.first().id
 
 private fun List<List<TdApi.Message>>.indexOfMessage(id: Long) = indexOfFirst { row -> row.any { it.id == id } }
 
+/** The field's text and selection as one value, read and replaced together. */
+private class FieldValue(private val state: TextFieldState) {
+    operator fun getValue(owner: Any?, property: KProperty<*>) = TextFieldValue(state.text.toString(), state.selection)
+    operator fun setValue(owner: Any?, property: KProperty<*>, value: TextFieldValue) = state.edit {
+        replace(0, length, value.text)
+        selection = value.selection
+    }
+}
+
+/** The picture or file in a clipboard item; null for text (even when a link to something comes with it). */
+private fun pastedUri(context: Context, item: ClipData.Item): Uri? = item.uri?.takeIf {
+    it.scheme == ContentResolver.SCHEME_CONTENT && (item.text == null || isImageMime(context.contentResolver.getType(it)))
+}
+
 private class DeleteAsk(val message: TdApi.Message, val forAll: Boolean, val forSelf: Boolean)
 
 private class Candidate(val userId: Long, val name: String, val username: String?)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fillMaxSize()) {
     val context = LocalContext.current
@@ -180,7 +211,8 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
     var editOriginal by remember { mutableStateOf("") }
     /** "Delete this message?" over the field, after an edit erased all the text. */
     var deleteAsk by remember { mutableStateOf<DeleteAsk?>(null) }
-    var field by remember { mutableStateOf(TextFieldValue("")) }
+    val input = remember { TextFieldState() }
+    var field by remember<FieldValue> { FieldValue(input) }
     val focus = remember { FocusRequester() }
     val typingSignal = remember(chatId) { TypingSignal(chatId) }
     DisposableEffect(typingSignal) { onDispose { typingSignal.stop() } }
@@ -282,22 +314,52 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         }.onFailure { error = "Не отправлено: ${it.message}" }
     }
 
-    /** Pictures go everywhere except chats where media are hidden; files go there too. */
-    val canSendMedia = app.zen.canSendMediaTo(chatId, settings)
     var attachMenu by remember { mutableStateOf(false) }
     var attachError by remember { mutableStateOf<String?>(null) }
     /** How many sendings are still copying and compressing their files. */
     var preparing by remember { mutableIntStateOf(0) }
 
     /** Shows what is picked before sending; picked again from there, it is added to the rest. */
+    fun attachAll(new: List<Attachment>, asFiles: Boolean) {
+        val old = attach
+        attachError = null
+        attach = AttachDraft((old?.items.orEmpty() + new).distinctBy { it.uri }, old?.asFiles ?: asFiles)
+    }
     fun picked(uris: List<Uri>, asFiles: Boolean) {
-        if (uris.isEmpty()) return
-        scope.launch {
-            val new = uris.map { readAttachment(context, it) }
-            val old = attach
-            attachError = null
-            attach = AttachDraft((old?.items.orEmpty() + new).distinctBy { it.uri }, old?.asFiles ?: asFiles)
+        if (uris.isNotEmpty()) scope.launch { attachAll(uris.map { readAttachment(context, it) }, asFiles) }
+    }
+    /** [content] is only held on to: the keyboard lets its picture be read as long as that object is alive. */
+    fun pasted(uris: List<Uri>, content: Any) {
+        if (editing != null) {
+            error = "Сначала закончите редактирование — картинку можно отправить только новым сообщением"
+            return
         }
+        scope.launch {
+            val new = uris.mapNotNull { uri ->
+                runCatching { keepPasted(context, uri) }.onFailure { error = "Не вставлено: ${it.message}" }.getOrNull()
+            }
+            if (new.isNotEmpty()) attachAll(new, asFiles = false)
+            Reference.reachabilityFence(content)
+        }
+    }
+    /** "Вставить" in a field's menu and pictures from the keyboard: these go to the sending screen, text to the field. */
+    val receiver = remember {
+        ReceiveContentListener { content ->
+            val uris = mutableListOf<Uri>()
+            val rest = content.consume { item -> pastedUri(context, item)?.let(uris::add) == true }
+            if (uris.isNotEmpty()) pasted(uris, content)
+            rest
+        }
+    }
+    val clipboard = remember { context.getSystemService(ClipboardManager::class.java) }
+    fun pasteClipboard() {
+        val clip = clipboard.primaryClip ?: return
+        val items = (0 until clip.itemCount).map(clip::getItemAt)
+        val uris = items.mapNotNull { pastedUri(context, it) }
+        if (uris.isNotEmpty()) return pasted(uris, clip)
+        val text = items.joinToString("\n") { it.coerceToText(context) }
+        val s = field.selection
+        field = TextFieldValue(field.text.replaceRange(s.min, s.max, text), TextRange(s.min + text.length))
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED)) { picked(it, asFiles = false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked(it, asFiles = true) }
@@ -308,9 +370,9 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         error = "На телефоне нет приложения для выбора файлов"
     }
 
-    fun sendAttached(draft: AttachDraft) {
+    fun sendAttached(draft: AttachDraft, typed: String) {
         scope.launch {
-            val text = field.text.trim()
+            val text = typed.trim()
             val caption = if (text.isEmpty()) null else fromMarkdown(text)
             val max = runCatching { (store.send(TdApi.GetOption("message_caption_length_max")) as? TdApi.OptionValueInteger)?.value }.getOrNull()?.toInt() ?: 1024
             if (attach !== draft) return@launch // tapped twice, or changed meanwhile
@@ -329,7 +391,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
             // In the app's scope: closing the chat must not stop the sending.
             app.scope.launch(Dispatchers.Main) {
                 val result = try {
-                    store.sendAttachments(context.applicationContext, chatId, draft.items, draft.asFiles || !canSendMedia, caption, reply?.id ?: 0, quote)
+                    store.sendAttachments(context.applicationContext, chatId, draft.items, draft.asFiles, caption, reply?.id ?: 0, quote)
                 } finally {
                     preparing--
                 }
@@ -338,6 +400,16 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
                 if (Nav.chatId == chatId) error = message else Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
                 // Nothing went out: give the text back.
                 if (result.sent == 0 && field.text.isEmpty()) field = TextFieldValue(text, TextRange(text.length))
+            }
+        }
+    }
+
+    // The text has changed: the other side sees "печатает…".
+    LaunchedEffect(input, typingSignal) {
+        snapshotFlow { input.text.toString() }.drop(1).collect { text ->
+            deleteAsk = null
+            if (editing == null) {
+                if (text.isNotBlank()) typingSignal.typed() else typingSignal.stop()
             }
         }
     }
@@ -432,7 +504,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         )
     }
 
-    Column(Modifier.fillMaxSize().then(backSwipe).background(zen.bg).imePadding()) {
+    Column(Modifier.fillMaxSize().then(backSwipe).background(zen.bg).imePadding().contentReceiver(receiver)) {
         // Header: back, avatar, title with its subline (typing / presence / members), actions.
         Row(
             Modifier.fillMaxWidth().background(zen.side).statusBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp),
@@ -544,22 +616,15 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.Bottom) {
-                if (editing == null) IconText("📎") { if (canSendMedia) attachMenu = true else pickFiles() }
+                if (editing == null) IconText("📎") { attachMenu = true }
                 IconText("☺") { panelOpen = true }
                 Box(Modifier.weight(1f).padding(vertical = 4.dp).chip(zen.bg, 18.dp).padding(horizontal = 12.dp, vertical = 9.dp)) {
                     if (field.text.isEmpty()) Text("Сообщение", color = zen.muted, fontSize = 16.sp)
                     BasicTextField(
-                        field,
-                        { v ->
-                            if (deleteAsk != null) deleteAsk = null
-                            field = v
-                            if (editing == null) {
-                                if (v.text.isNotBlank()) typingSignal.typed() else typingSignal.stop()
-                            }
-                        },
+                        input,
                         textStyle = TextStyle(color = zen.text, fontSize = 16.sp),
                         cursorBrush = SolidColor(zen.accent),
-                        maxLines = 8,
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
@@ -575,16 +640,18 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         }
     }
 
-    if (attachMenu) AttachMenu(onPhotos = ::pickPhotos, onFiles = ::pickFiles, onClose = { attachMenu = false })
+    if (attachMenu) AttachMenu(
+        onPhotos = ::pickPhotos, onFiles = ::pickFiles,
+        onPaste = if (clipboard.hasPrimaryClip()) ::pasteClipboard else null, onClose = { attachMenu = false },
+    )
     attach?.let { draft ->
         AttachScreen(
-            draft, chat?.title.orEmpty(), canSendMedia, attachError,
-            // The caption is the text of the message field: it isn't lost when the screen is closed without sending.
-            caption = field, onCaption = { field = it },
+            draft, chat?.title.orEmpty(), attachError, typed = field,
             onChange = { attach = it },
             onAdd = { if (draft.pictures && !draft.asFiles) pickPhotos() else pickFiles() },
-            onSend = { sendAttached(draft) },
-            onClose = { attach = null; attachError = null },
+            onSend = { sendAttached(draft, it) },
+            onClose = { attach = null; attachError = null; field = it },
+            modifier = Modifier.contentReceiver(receiver),
         )
     }
     if (panelOpen) ComposerPanel(
