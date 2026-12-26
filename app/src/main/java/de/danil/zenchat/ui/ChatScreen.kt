@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,12 +41,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +62,7 @@ import de.danil.zenchat.core.ChatKind
 import de.danil.zenchat.core.Markers
 import de.danil.zenchat.core.insertMention
 import de.danil.zenchat.core.isOnline
+import de.danil.zenchat.core.isSeen
 import de.danil.zenchat.core.linksToMentions
 import de.danil.zenchat.core.mentionMarkup
 import de.danil.zenchat.core.mentionQuery
@@ -69,6 +73,7 @@ import de.danil.zenchat.core.wrapSelection
 import de.danil.zenchat.td.sendImage
 import de.danil.zenchat.td.sendMessage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.drinkless.tdlib.TdApi
 import java.util.Date
@@ -94,6 +99,9 @@ private fun editableFormatted(m: TdApi.Message): TdApi.FormattedText = when (val
     else -> null
 } ?: TdApi.FormattedText("", emptyArray())
 
+/** At the newest message (the list is reversed: item 0 is at the bottom), give or take a few pixels. */
+private fun LazyListState.isAtBottom() = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset < 50
+
 private class DeleteAsk(val message: TdApi.Message, val forAll: Boolean, val forSelf: Boolean)
 
 private class Candidate(val userId: Long, val name: String, val username: String?)
@@ -108,20 +116,43 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
     val settings = LocalSettings.current
     val chat = chats.firstOrNull { it.id == chatId } ?: store.chat(chatId)
     val isGroup = chat?.kind != ChatKind.Private
-    val ctl = remember(chatId) { ChatController(chatId, scope) }
+    val list = rememberLazyListState()
+    val density = LocalDensity.current
+    var digestOpen by remember { mutableStateOf(false) }
+    var forwarding by remember { mutableStateOf<TdApi.Message?>(null) }
+    val active by app.active.collectAsStateWithLifecycle()
+    /** The messages are really in front of the user: the app is in use and nothing covers the chat. */
+    fun watching() = active && app.active.value && Nav.chatId == chatId && !Nav.settingsOpen && !digestOpen &&
+        forwarding == null && Overlays.photo == null && Overlays.video == null
+    /** The chat is hidden until it's placed at the first unread message, so nothing below it counts as seen. */
+    var ready by remember(chatId) { mutableStateOf(false) }
+    /** The first message that came while nobody was looking at the chat, open at the bottom (0 = none). */
+    var missedId by remember(chatId) { mutableLongStateOf(0L) }
+    val ctl = remember(chatId) {
+        ChatController(chatId, scope, beforeNewest = { m, before, next ->
+            // The list holds on to the message it shows, so a new one would stay hidden below. Follow it when already
+            // at the bottom, and always follow what is being sent from here; otherwise don't disturb the reading.
+            if (m.sendingState is TdApi.MessageSendingStatePending || (list.isAtBottom() && watching())) {
+                list.requestScrollToItem(0)
+            } else if (!watching()) {
+                if (ready && missedId == 0L && list.isAtBottom()) missedId = m.id
+                // Nobody is looking: stay at the last seen message, however many come, so none is skipped as read.
+                val anchor = before.getOrNull(list.firstVisibleItemIndex)?.id
+                val index = next.indexOfFirst { it.id == anchor }
+                if (index >= 0) list.requestScrollToItem(index, list.firstVisibleItemScrollOffset)
+            }
+        })
+    }
     DisposableEffect(ctl) {
         ctl.start()
         onDispose { ctl.stop() }
     }
     BackHandler { Nav.chatId = 0 }
 
-    val list = rememberLazyListState()
     var flashId by remember { mutableLongStateOf(0L) }
     var error by remember { mutableStateOf<String?>(null) }
     var searchOpen by remember { mutableStateOf(false) }
-    var digestOpen by remember { mutableStateOf(false) }
     var stickerSetId by remember { mutableLongStateOf(0L) }
-    var forwarding by remember { mutableStateOf<TdApi.Message?>(null) }
     var panelOpen by remember { mutableStateOf(false) }
     var channelMenu by remember { mutableStateOf(false) }
 
@@ -229,7 +260,6 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         field = TextFieldValue("")
         replyTo = null
         typingSignal.stop()
-        list.scrollToItem(0)
         runCatching {
             store.send(sendMessage(chatId, TdApi.InputMessageText().apply { text = fromMarkdown(t); clearDraft = true }, reply?.id ?: 0, quote))
         }.onFailure { error = "Не отправлено: ${it.message}" }
@@ -242,7 +272,6 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         val replyId = replyTo?.id ?: 0
         replyTo = null
         scope.launch {
-            list.scrollToItem(0)
             uris.forEachIndexed { i, uri ->
                 // Only the first picture answers the message being replied to.
                 runCatching { store.sendImage(context, chatId, uri, if (i == 0) replyId else 0) }
@@ -270,13 +299,56 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
 
     // History: older messages near the top, "↓" away from the bottom, memory trimmed back at the bottom.
     val awayFromBottom by remember { derivedStateOf { list.firstVisibleItemIndex > 4 } }
+    val atBottom by remember { derivedStateOf { list.isAtBottom() } }
     LaunchedEffect(list) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index to list.layoutInfo.totalItemsCount }
             .collect { (last, total) -> if (last != null && last >= total - 10) ctl.loadOlder() }
     }
     LaunchedEffect(list) {
-        snapshotFlow { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 50 }
+        snapshotFlow { list.isAtBottom() }
             .collect { atBottom -> if (atBottom) ctl.trimTo(KEEP_MESSAGES) }
+    }
+    /** Puts a loaded message near the top of the screen, with a bit of the previous one above it. */
+    suspend fun placeAtTop(id: Long) {
+        // The loaded messages must be in the list before scrolling to one of them.
+        snapshotFlow { list.layoutInfo.totalItemsCount == ctl.messages.size }.first { it }
+        val index = ctl.messages.indexOfFirst { it.id == id }
+        if (index < 0) return
+        list.scrollToItem(index)
+        // The list is reversed: without an offset the message would be at the bottom.
+        val info = list.layoutInfo
+        val size = info.visibleItemsInfo.firstOrNull { it.key == id }?.size ?: 0
+        val height = info.viewportEndOffset - info.viewportStartOffset
+        list.scrollToItem(index, size - height + with(density) { 56.dp.roundToPx() })
+    }
+    LaunchedEffect(ctl) {
+        try {
+            ctl.loadToFirstUnread()?.let { placeAtTop(it) }
+        } finally {
+            ready = true
+        }
+    }
+    // Back in a chat that was left open at the bottom: go on from the first message that came meanwhile.
+    val watchingNow = ready && watching()
+    LaunchedEffect(watchingNow) {
+        val id = missedId
+        if (!watchingNow || id == 0L) return@LaunchedEffect
+        missedId = 0
+        placeAtTop(id)
+    }
+    // Read = really seen: only messages on the screen, and only while the user is looking at the chat.
+    LaunchedEffect(ctl) {
+        val enough = with(density) { 40.dp.roundToPx() }
+        var before = emptySet<Long>()
+        snapshotFlow {
+            if (!ready || !watching()) return@snapshotFlow emptySet<Long>()
+            val info = list.layoutInfo
+            val end = info.viewportEndOffset - info.afterContentPadding
+            info.visibleItemsInfo.filter { isSeen(it.offset, it.size, end, enough) }.mapNotNullTo(HashSet()) { it.key as? Long }
+        }.collect { seen ->
+            ctl.markViewed(seen - before)
+            before = seen
+        }
     }
     LaunchedEffect(chatId) {
         searchOpen = false
@@ -323,13 +395,15 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
             // "Мемасно/репостная": photos, videos, GIFs, links and forwards for a period.
             IconText("🖼") { digestOpen = true }
             IconText("🔍") { searchOpen = !searchOpen }
+            // Not in Saved Messages: a rule for myself would work on my messages in every chat.
+            if (chat != null && chat.kind != ChatKind.Channel && chat.userId != store.myUserId) ChatRulesMenu(chat)
         }
         HorizontalDivider(color = zen.line)
         PinnedBar(chatId, settings, ensureLoaded = { ctl.ensureLoaded(it) }, flash = ::flash)
         if (searchOpen) ChatSearch(chatId, ensureLoaded = { ctl.ensureLoaded(it) }, flash = ::flash, onClose = { searchOpen = false })
 
         Box(Modifier.weight(1f).fillMaxWidth().wallpaper(zen.wallpaper, zen.bg)) {
-            LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
+            LazyColumn(Modifier.fillMaxSize().alpha(if (ready) 1f else 0f), state = list, reverseLayout = true, userScrollEnabled = ready, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
                 items(ctl.messages, key = { it.id }) { m ->
                     val reply = (m.replyTo as? TdApi.MessageReplyToMessage)?.messageId
                     Bubble(
@@ -342,7 +416,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
             Column(Modifier.align(Alignment.BottomEnd).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.End) {
                 if ((chat?.unreadReactionCount ?: 0) > 0) Fab("♥", chat!!.unreadReactionCount, zen.error) { jumpTo(TdApi.SearchMessagesFilterUnreadReaction()) }
                 if ((chat?.unreadMentionCount ?: 0) > 0) Fab("@", chat!!.unreadMentionCount, MentionOrange) { jumpTo(TdApi.SearchMessagesFilterUnreadMention()) }
-                if (awayFromBottom) Fab("↓", chat?.unreadCount ?: 0, zen.side, zen.text) { scope.launch { list.animateScrollToItem(0) } }
+                if (ready && (awayFromBottom || (!atBottom && (chat?.unreadCount ?: 0) > 0))) Fab("↓", chat?.unreadCount ?: 0, zen.side, zen.text) { scope.launch { list.animateScrollToItem(0) } }
             }
         }
         error?.let {

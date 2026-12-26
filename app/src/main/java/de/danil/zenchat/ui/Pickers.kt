@@ -146,9 +146,12 @@ private fun StickerTab(chatId: Long, replyTo: Long, onSent: () -> Unit, onError:
         }
     }
     error?.let { Text(it, color = zen.error, modifier = Modifier.padding(8.dp)) }
+    // The grid gets its own non-null list: it re-reads its content lambda when the state changes, even after the
+    // state was reset to null by switching to another tab.
+    val shown = stickers
     when {
-        stickers == null -> Text("Загрузка…", color = zen.muted, modifier = Modifier.padding(12.dp))
-        stickers!!.isEmpty() -> Text(
+        shown == null -> Text("Загрузка…", color = zen.muted, modifier = Modifier.padding(12.dp))
+        shown.isEmpty() -> Text(
             when (tab.key) {
                 "fav" -> "Нет избранных стикеров"
                 "recent" -> "Нет недавних стикеров"
@@ -157,7 +160,7 @@ private fun StickerTab(chatId: Long, replyTo: Long, onSent: () -> Unit, onError:
             color = zen.muted, modifier = Modifier.padding(12.dp),
         )
         else -> LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.fillMaxWidth()) {
-            items(stickers!!) { s ->
+            items(shown) { s ->
                 Box(Modifier.padding(4.dp), contentAlignment = Alignment.Center) {
                     StickerView(s, 72.dp, still = true, onClick = {
                         scope.launch {

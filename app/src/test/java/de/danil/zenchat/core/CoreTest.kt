@@ -495,3 +495,46 @@ class SettingsMigrationTest {
         assertEquals(Contrast.Normal, d.contrast)
     }
 }
+
+class SeenTest {
+    @Test fun onlyMessagesOnScreenAreSeen() {
+        assertTrue(isSeen(offset = 0, size = 100, end = 1000, enough = 120))
+        // Below the bottom edge: entirely, or a strip in the list's padding.
+        assertFalse(isSeen(-100, 100, 1000, 120))
+        assertFalse(isSeen(-90, 100, 1000, 120))
+        assertTrue(isSeen(-50, 100, 1000, 120))
+        // The same at the top edge.
+        assertFalse(isSeen(990, 100, 1000, 120))
+        assertFalse(isSeen(1000, 100, 1000, 120))
+        // Taller than the screen: a good piece of it is enough.
+        assertTrue(isSeen(-2000, 2500, 1000, 120))
+        assertFalse(isSeen(-2400, 2500, 1000, 120))
+    }
+}
+
+class ChatRulesTest {
+    @Test fun choosingKeepsTheOtherLists() {
+        val s = Settings(hideMediaFromUserIds = listOf(1), hideForwardsInChatIds = listOf(-5))
+        val on = s.choose(ChatRule.HideMedia, people = true, ids = listOf(1, 2), on = true)
+        assertEquals(s.copy(hideMediaFromUserIds = listOf(1, 2)), on)
+        assertEquals(s, on.choose(ChatRule.HideMedia, people = true, ids = listOf(2), on = false))
+        // Every rule writes to the list it reads.
+        for (r in ChatRule.entries) {
+            assertEquals(listOf(-7L), Settings().choose(r, false, listOf(-7), true).chatsOf(r))
+            assertEquals(if (r.forPeople) listOf(7L) else emptyList(), Settings().choose(r, true, listOf(7), true).peopleOf(r))
+        }
+    }
+
+    @Test fun rulesByKind() {
+        assertEquals(listOf(ChatRule.HideMedia, ChatRule.HideForwards), rulesFor(ChatKind.Private))
+        assertEquals(ChatRule.entries, rulesFor(ChatKind.Group))
+        assertFalse(ChatRule.ShowInList in rulesFor(ChatKind.Channel))
+    }
+
+    @Test fun summaries() {
+        assertEquals("никого", chosenSummary(emptyList(), 0, 0, "никого"))
+        assertEquals("Аня, Петя", chosenSummary(listOf("Аня", "Петя"), 0, 0, ""))
+        assertEquals("Аня, Петя и ещё 3 · 2 группы · 1 канал", chosenSummary(listOf("Аня", "Петя", "В", "Г", "Д"), 2, 1, ""))
+        assertEquals("5 групп", chosenSummary(emptyList(), 5, 0, ""))
+    }
+}

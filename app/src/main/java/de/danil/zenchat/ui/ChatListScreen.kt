@@ -297,6 +297,7 @@ fun ChannelMenu(chatId: Long, open: Boolean, onDismiss: () -> Unit, onLeft: () -
                 onDismiss()
             },
         )
+        chat?.let { ChatRuleItems(it) }
         DropdownMenuItem(text = { Text("🚪 Отписаться", color = zen.error) }, onClick = { onDismiss(); confirmLeave = true })
     }
     if (confirmLeave) {

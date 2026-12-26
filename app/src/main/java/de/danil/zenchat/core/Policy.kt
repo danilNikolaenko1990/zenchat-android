@@ -50,3 +50,12 @@ fun isChatVisible(
     if (kind == ChatKind.Private) return userId != 0L && isContact(userId)
     return chatId in settings.visibleGroupIds
 }
+
+/**
+ * Whether a message in the chat's list was really seen: at least half of it, or [enough] pixels of a tall one, is
+ * inside the visible area 0..[end]. A strip peeking out at the edge doesn't count.
+ */
+fun isSeen(offset: Int, size: Int, end: Int, enough: Int): Boolean {
+    val visible = minOf(offset + size, end) - maxOf(offset, 0)
+    return visible > 0 && visible >= minOf(size / 2, enough)
+}

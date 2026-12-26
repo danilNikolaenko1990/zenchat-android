@@ -16,8 +16,16 @@ import org.drinkless.tdlib.TdApi
 /** How many of the newest messages of a chat stay in memory once the user is back at the bottom. */
 const val KEEP_MESSAGES = 200
 
-/** Loaded history of one chat, newest first, kept in sync with TDLib updates (useChat in ChatView.tsx). */
-class ChatController(val chatId: Long, private val scope: CoroutineScope) {
+/**
+ * Loaded history of one chat, newest first, kept in sync with TDLib updates (useChat in ChatView.tsx).
+ * [beforeNewest] is called just before another message becomes the newest one, with the old and the new list, so
+ * the screen can decide whether to follow it.
+ */
+class ChatController(
+    val chatId: Long,
+    private val scope: CoroutineScope,
+    private val beforeNewest: (newest: TdApi.Message, before: List<TdApi.Message>, after: List<TdApi.Message>) -> Unit,
+) {
 
     var messages by mutableStateOf<List<TdApi.Message>>(emptyList())
         private set
@@ -32,13 +40,28 @@ class ChatController(val chatId: Long, private val scope: CoroutineScope) {
         store.openChatId = chatId
         setOpened(app.active.value)
         jobs += scope.launch {
-            app.active.collect { active ->
-                setOpened(active)
-                if (active) markViewed()
-            }
+            app.active.collect { active -> setOpened(active) }
         }
         jobs += scope.launch { store.updates.collect(::onUpdate) }
-        scope.launch { loadOlder() }
+    }
+
+    /**
+     * Loads the newest messages, and on to the oldest unread one: its id, or null when everything is read. Telegram
+     * marks as read everything up to a viewed message, so a chat has to open there and not at the bottom.
+     */
+    suspend fun loadToFirstUnread(maxBatches: Int = 60): Long? {
+        val chat = runCatching { store.send(TdApi.GetChat(chatId)) }.getOrNull()
+        loadOlder()
+        if (chat == null || chat.unreadCount == 0) return null
+        fun unread() = messages.filter { !it.isOutgoing && it.id > chat.lastReadInboxMessageId }
+        var batches = 0
+        while (!reachedStart && batches++ < maxBatches) {
+            val oldest = messages.lastOrNull()?.id ?: break
+            if (oldest <= chat.lastReadInboxMessageId || unread().size >= chat.unreadCount) break
+            loadOlder(50)
+            if (messages.lastOrNull()?.id == oldest) break
+        }
+        return unread().lastOrNull()?.id
     }
 
     fun stop() {
@@ -55,13 +78,14 @@ class ChatController(val chatId: Long, private val scope: CoroutineScope) {
 
     /** Every change goes through here: ids stay unique (the list's keys), whatever order updates arrive in. */
     private fun change(change: (List<TdApi.Message>) -> List<TdApi.Message>) {
-        messages = change(messages).distinctBy { it.id }
+        val next = change(messages).distinctBy { it.id }
+        val newest = next.firstOrNull()
+        if (newest != null && newest.id != messages.firstOrNull()?.id) beforeNewest(newest, messages, next)
+        messages = next
     }
 
-    /** Reading is reported to Telegram only while the app is really in use. */
-    fun markViewed() {
-        if (!app.active.value) return
-        val ids = messages.take(100).map { it.id }
+    /** Reports messages the user has really seen on the screen (and, for Telegram, everything older) as read. */
+    fun markViewed(ids: Collection<Long>) {
         if (ids.isNotEmpty()) store.post(TdApi.ViewMessages(chatId, ids.toLongArray(), TdApi.MessageSourceChatHistory(), true))
     }
 
@@ -100,7 +124,6 @@ class ChatController(val chatId: Long, private val scope: CoroutineScope) {
                 added += fresh.size
                 fetchReplied(fresh)
             }
-            markViewed()
         }
         loading = job
         try {
@@ -164,7 +187,6 @@ class ChatController(val chatId: Long, private val scope: CoroutineScope) {
                 if (m.chatId != chatId) return
                 change { list -> if (list.any { it.id == m.id }) list else listOf(m) + list }
                 fetchReplied(listOf(m))
-                markViewed()
             }
             // Sent, or refused (the message then shows "не отправлено" instead of the clock forever).
             is TdApi.UpdateMessageSendSucceeded -> sent(u.message, u.oldMessageId)

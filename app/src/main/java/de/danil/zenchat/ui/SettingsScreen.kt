@@ -33,6 +33,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,9 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.danil.zenchat.BuildConfig
-import de.danil.zenchat.core.ChatKind
+import de.danil.zenchat.core.ChatRule
 import de.danil.zenchat.core.Contrast
 import de.danil.zenchat.core.GroupNotifyMode
 import de.danil.zenchat.core.Palette
@@ -54,7 +54,6 @@ import de.danil.zenchat.core.Settings
 import de.danil.zenchat.core.WALLPAPERS
 import de.danil.zenchat.core.ZOOM_STEPS
 import de.danil.zenchat.core.nextZoom
-import de.danil.zenchat.core.normalize
 import de.danil.zenchat.core.nothingHidden
 import de.danil.zenchat.core.themeById
 import de.danil.zenchat.core.themesByLightness
@@ -74,10 +73,28 @@ private val TABS = listOf("zen" to "Zen", "look" to "Оформление", "cha
 /** The tab last opened, kept while the app runs. */
 private var lastTab by mutableStateOf("zen")
 
+/** A list opened over the settings. */
+private sealed interface Page {
+    class Rule(val rule: ChatRule) : Page
+    data object Blocked : Page
+}
+
+private var page by mutableStateOf<Page?>(null)
+
 private fun update(change: (Settings) -> Settings) = app.settings.update(change)
 
 @Composable
 fun SettingsScreen(onClose: () -> Unit) {
+    DisposableEffect(Unit) { onDispose { page = null } }
+    // People's names for the summaries: TDLib sends every contact's data along with the answer.
+    LaunchedEffect(Unit) { runCatching { store.send(TdApi.GetContacts()) } }
+    // Kept here, so coming back from a list finds the settings where they were.
+    val scroll = rememberScrollState()
+    when (val p = page) {
+        is Page.Rule -> return RuleScreen(p.rule) { page = null }
+        Page.Blocked -> return BlockedSourcesScreen { page = null }
+        null -> Unit
+    }
     Column(Modifier.fillMaxSize().background(zen.bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconText("←", onClick = onClose)
@@ -87,7 +104,7 @@ fun SettingsScreen(onClose: () -> Unit) {
             for ((t, label) in TABS) Chip(label, t == lastTab) { lastTab = t }
         }
         HorizontalDivider(color = zen.line)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp)) {
             when (lastTab) {
                 "look" -> LookTab()
                 "chats" -> ChatsTab()
@@ -131,14 +148,14 @@ private fun ZenTab() {
     var confirmReset by remember { mutableStateOf(false) }
     val plain = nothingHidden(s)
     Hint(
-        "По умолчанию всё видно, как в обычной Телеге. Отметьте контакты и группы, где нужно спокойствие: там фото и видео " +
+        "По умолчанию всё видно, как в обычной Телеге. Выберите контакты и группы, где нужно спокойствие: там фото и видео " +
             "заменяются подписью вроде «[фото]», а репосты — строкой «↪ репост».",
     )
     Spacer(Modifier.height(8.dp))
     if (confirmReset) {
-        Text("Снять все галочки ниже? Фото, видео и репосты станут видны везде.", color = zen.text)
+        Text("Очистить все списки ниже? Фото, видео и репосты станут видны везде.", color = zen.text)
         Row {
-            SmallButton("Снять", danger = true) {
+            SmallButton("Очистить", danger = true) {
                 update { it.copy(hideMediaFromUserIds = emptyList(), hideMediaInChatIds = emptyList(), hideForwardsFromUserIds = emptyList(), hideForwardsInChatIds = emptyList(), blockedForwards = emptyList()) }
                 confirmReset = false
             }
@@ -152,122 +169,18 @@ private fun ZenTab() {
                 .clickable(enabled = !plain) { confirmReset = true }.padding(14.dp),
         )
     }
-    Hint(if (plain) "Сейчас ничего не скрыто" else "Снимает все галочки ниже и очищает игнор-лист: фото, видео, стикеры и репосты видны везде")
+    Hint(if (plain) "Сейчас ничего не скрыто" else "Очищает все списки ниже: фото, видео, стикеры и репосты видны везде")
 
     H3("Скрывать медиа")
-    Hint("Что скрывать у выбранных ниже контактов и в выбранных группах:")
+    Hint("Что скрывать у выбранных контактов и в выбранных чатах:")
     CheckRow(s.zenHidePhotos, "Скрывать фото") { v -> update { it.copy(zenHidePhotos = v) } }
     CheckRow(s.zenHideVideos, "Скрывать видео") { v -> update { it.copy(zenHideVideos = v) } }
     CheckRow(s.zenHideStickers, "Скрывать стикеры и GIF") { v -> update { it.copy(zenHideStickers = v) } }
-    HideLists(s.hideMediaFromUserIds, s.hideMediaInChatIds, { ids -> update { it.copy(hideMediaFromUserIds = ids) } }, { ids -> update { it.copy(hideMediaInChatIds = ids) } })
+    RuleRow(ChatRule.HideMedia, "У кого скрывать") { page = Page.Rule(ChatRule.HideMedia) }
 
     H3("Скрывать репосты")
-    Hint("Своя пара списков, не связанная с фото и видео")
-    HideLists(s.hideForwardsFromUserIds, s.hideForwardsInChatIds, { ids -> update { it.copy(hideForwardsFromUserIds = ids) } }, { ids -> update { it.copy(hideForwardsInChatIds = ids) } })
-
-    H3("Игнорируемые источники репостов")
-    Hint(
-        "Репосты отсюда скрыты во всех чатах, даже там, где репосты показываются: вместо них — «↪ репост (название)». " +
-            "Добавить источник — «Не показывать больше» у репоста.",
-    )
-    if (s.blockedForwards.isEmpty()) Hint("Список пуст")
-    for (b in s.blockedForwards) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(b.name.ifEmpty { b.key }, color = zen.text, modifier = Modifier.weight(1f))
-            SmallButton("Удалить") { update { st -> st.copy(blockedForwards = st.blockedForwards.filter { it.key != b.key }) } }
-        }
-    }
-}
-
-/** Contacts and groups where something is hidden: one list at a time, switched like tabs. */
-@Composable
-private fun HideLists(userIds: List<Long>, chatIds: List<Long>, setUsers: (List<Long>) -> Unit, setChats: (List<Long>) -> Unit) {
-    var which by remember { mutableStateOf("contacts") }
-    Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Chip("Контакты · ${userIds.size}", which == "contacts") { which = "contacts" }
-        Chip("Группы · ${chatIds.size}", which == "groups") { which = "groups" }
-    }
-    if (which == "contacts") ContactPicker(userIds, setUsers) else GroupPicker(chatIds, setChats, includeChannels = true)
-}
-
-/** "Select all" / "Clear all" over the items a list shows now (the search result, if any). */
-@Composable
-private fun BulkButtons(shown: List<Long>, selected: List<Long>, onChange: (List<Long>) -> Unit) {
-    val allOn = shown.isNotEmpty() && shown.all { it in selected }
-    val noneOn = shown.none { it in selected }
-    Row {
-        SmallButton("Выбрать все", enabled = !allOn) { onChange((selected + shown).distinct()) }
-        SmallButton("Снять все", enabled = !noneOn) { onChange(selected.filter { it !in shown }) }
-    }
-}
-
-/** A checkbox list with the chosen items on top, on a tinted background, set apart from the rest. */
-@Composable
-private fun PickList(items: List<Pair<Long, String>>, chosen: Set<Long>, onToggle: (Long, Boolean) -> Unit) {
-    val on = items.filter { it.first in chosen }
-    val off = items.filter { it.first !in chosen }
-    Column(Modifier.fillMaxWidth().border(1.dp, zen.line, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))) {
-        if (on.isNotEmpty()) Hint("   Выбрано")
-        for ((id, label) in on) PickRow(label, true, zen.out) { onToggle(id, false) }
-        if (on.isNotEmpty() && off.isNotEmpty()) Hint("   Остальные")
-        // A long list is cut to keep the screen light; the search finds the rest.
-        for ((id, label) in off.take(150)) PickRow(label, false, zen.bg) { onToggle(id, true) }
-        if (off.size > 150) Hint("   …и ещё ${off.size - 150}: найдите через поиск")
-    }
-}
-
-@Composable
-private fun PickRow(label: String, checked: Boolean, bg: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(bg).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, { onClick() }, colors = CheckboxDefaults.colors(checkedColor = zen.accent, checkmarkColor = zen.onAccent))
-        Text(label, color = zen.text)
-    }
-}
-
-/** Groups (and channels where they count): those that stay visible with the filter on, or where zen hides things. */
-@Composable
-private fun GroupPicker(selected: List<Long>, onChange: (List<Long>) -> Unit, includeChannels: Boolean) {
-    val chats by store.chats.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
-    val groups = chats
-        .filter { it.kind != ChatKind.Private && (includeChannels || it.kind != ChatKind.Channel) }
-        .filter { normalize(it.title).contains(normalize(query.trim())) }
-        .sortedBy { normalize(it.title) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Выбрано групп: ${selected.size}", color = zen.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        BulkButtons(groups.map { it.id }, selected, onChange)
-    }
-    SearchField(query, "Найти группу") { query = it }
-    PickList(
-        groups.map { it.id to it.title + if (it.kind == ChatKind.Channel) " · канал" else "" },
-        selected.toSet(),
-    ) { id, on -> onChange(if (on) selected + id else selected - id) }
-    if (groups.isEmpty()) Hint("Ничего не найдено")
-}
-
-@Composable
-private fun ContactPicker(selected: List<Long>, onChange: (List<Long>) -> Unit) {
-    // The full contact list; TDLib sends every user's data before answering, so names are known by then.
-    var ids by remember { mutableStateOf<List<Long>?>(null) }
-    LaunchedEffect(Unit) {
-        ids = runCatching { store.send(TdApi.GetContacts()).userIds.toList() }.getOrElse { store.contacts().map { it.id } }
-    }
-    var query by remember { mutableStateOf("") }
-    val q = normalize(query.trim())
-    val people = ((ids ?: emptyList()) + selected).distinct()
-        .map { Triple(it, store.userName(it), store.username(it)) }
-        .filter { q.isEmpty() || normalize("${it.second} ${it.third.orEmpty()}").contains(q) }
-        .sortedBy { normalize(it.second) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Выбрано контактов: ${selected.size}", color = zen.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        BulkButtons(people.map { it.first }, selected, onChange)
-    }
-    SearchField(query, "Найти контакт") { query = it }
-    PickList(people.map { (id, name, username) -> id to (name + (username?.let { " · @$it" } ?: "")) }, selected.toSet()) { id, on ->
-        onChange(if (on) selected + id else selected - id)
-    }
-    if (ids == null) Hint("Загрузка…")
-    else if (people.isEmpty()) Hint("Ничего не найдено")
+    RuleRow(ChatRule.HideForwards, "У кого скрывать") { page = Page.Rule(ChatRule.HideForwards) }
+    NavRow("Игнорируемые источники", if (s.blockedForwards.isEmpty()) "список пуст" else "${s.blockedForwards.size}, скрыты во всех чатах") { page = Page.Blocked }
 }
 
 private val CONTRASTS = listOf(Contrast.Soft to "приглушённые", Contrast.Normal to "обычные", Contrast.High to "контрастные")
@@ -305,18 +218,12 @@ private fun LookTab() {
 @Composable
 private fun MuteMedia() {
     val s = LocalSettings.current
-    var open by remember { mutableStateOf(false) }
-    val on = open || s.muteMediaInChatIds.isNotEmpty()
     H3("Приглушение фото")
     Hint(
         if (s.contrast == Contrast.Soft) "Сейчас включены приглушённые цвета: фото приглушены везде, при просмотре можно показать их в цвете."
         else "Фото приглушаются вместе с приложением — когда выбраны приглушённые цвета (кнопка ◐). Сейчас они в полном цвете.",
     )
-    CheckRow(on, "Приглушать фото в выбранных группах", "В этих группах фото приглушены всегда, при любых цветах") { v ->
-        open = v
-        if (!v) update { it.copy(muteMediaInChatIds = emptyList()) }
-    }
-    if (on) GroupPicker(s.muteMediaInChatIds, { ids -> update { it.copy(muteMediaInChatIds = ids) } }, includeChannels = true)
+    RuleRow(ChatRule.MuteMedia, "Всегда приглушать в группах") { page = Page.Rule(ChatRule.MuteMedia) }
 }
 
 /** Theme cards from the lightest to the darkest; a tap applies the theme at once. */
@@ -400,7 +307,7 @@ private fun ChatsTab() {
         update { it.copy(filterChats = v) }
     }
     // Channels never show in the main list (they have their own tab), so the chat filter lists groups only.
-    if (s.filterChats) GroupPicker(s.visibleGroupIds, { ids -> update { it.copy(visibleGroupIds = ids) } }, includeChannels = false)
+    if (s.filterChats) RuleRow(ChatRule.ShowInList, "Какие группы показывать") { page = Page.Rule(ChatRule.ShowInList) }
     H3("Каналы")
     CheckRow(
         s.showChannels, "Показывать каналы",

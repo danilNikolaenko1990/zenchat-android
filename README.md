@@ -24,7 +24,7 @@ pictures, videos and forwards where they get in the way (Zen).
 - "Мемасно/репостная" (media digest): a chat's photos, videos, GIFs, links and forwards for the last N hours or
   days, with "seen" marks.
 - Zen: hide photos / videos / stickers and forwards from chosen contacts and in chosen groups; an ignore list of
-  forward sources.
+  forward sources. Set in the settings, or for one chat in its ⋮ menu.
 - Look: 16 themes (light / dark follows the system), muted / normal / high-contrast colors, wallpapers, text size,
   muted photos and avatars, still GIFs.
 - Notifications while the app is running (there is no background service): private chats and groups separately,
@@ -81,7 +81,7 @@ with your own key, add the repository secrets `RELEASE_KEYSTORE_BASE64` (the key
 - Одно меню на долгое нажатие для всего, что можно сделать с сообщением, включая «кто прочитал».
 - «Мемасно/репостная»: фото, видео, GIF, ссылки и репосты чата за N часов/дней, отметки «просмотрено».
 - Zen: скрытие фото / видео / стикеров и репостов у выбранных контактов и в группах, игнор-лист источников
-  репостов.
+  репостов. Настраивается в настройках или для одного чата в его меню ⋮.
 - Оформление: 16 тем (светлая/тёмная версия по системе), приглушённые / обычные / контрастные цвета, обои,
   размер текста, приглушение фото и аватарок, неподвижные GIF.
 - Уведомления — пока приложение запущено (фонового сервиса нет): личные чаты и группы отдельно, системные звуки
