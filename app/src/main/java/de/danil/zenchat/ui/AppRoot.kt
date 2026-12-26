@@ -60,6 +60,7 @@ fun AppRoot() {
             SettingsScreen(onClose = { Nav.settingsOpen = false })
         }
         OverlayHost()
+        Nav.share?.let { key(it) { ShareScreen(it) } }
     }
 }
 

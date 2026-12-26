@@ -64,6 +64,30 @@ fun uploadName(name: String?, fallback: String): String {
     return if (ext.isEmpty()) stem else "$stem.$ext"
 }
 
+/** The text another app shares: over a link goes the title of its page, as Telegram does. */
+fun sharedText(text: String?, subject: String?): String {
+    val t = text.orEmpty().trim()
+    val s = subject.orEmpty().trim()
+    val link = t.startsWith("http://") || t.startsWith("https://")
+    return if (t.isEmpty()) s else if (link && s.isNotEmpty() && s !in t) "$s\n$t" else t
+}
+
+/** A text longer than Telegram takes in one message ([max] characters), cut at a line break or a space if possible. */
+fun splitText(text: String, max: Int): List<String> {
+    val parts = mutableListOf<String>()
+    var rest = text.trim()
+    while (rest.codePointCount(0, rest.length) > max) {
+        val end = rest.offsetByCodePoints(0, max)
+        val head = rest.substring(0, end)
+        // Not too early: a break near the start would leave a tiny message.
+        val cut = listOf('\n', ' ').map(head::lastIndexOf).firstOrNull { it > end / 2 } ?: end
+        parts += rest.substring(0, cut).trimEnd()
+        rest = rest.substring(cut).trimStart()
+    }
+    if (rest.isNotEmpty()) parts += rest
+    return parts
+}
+
 /** "512 Б", "340 КБ", "4,2 МБ", "1,3 ГБ"; "" when unknown. */
 fun fileSizeText(bytes: Long): String {
     if (bytes <= 0) return ""

@@ -20,6 +20,7 @@ import de.danil.zenchat.core.fitInside
 import de.danil.zenchat.core.isImageMime
 import de.danil.zenchat.core.needsReencode
 import de.danil.zenchat.core.sendAs
+import de.danil.zenchat.core.splitText
 import de.danil.zenchat.core.uploadName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -83,14 +84,15 @@ suspend fun keepPasted(context: Context, uri: Uri): Attachment {
 }
 
 /** What happened: how many of the files went to Telegram, and what is wrong with the others. */
-class SendResult(val sent: Int, val errors: List<String>)
+class SendResult(val sent: Int, val errors: List<String>, /** The chats that got nothing. */ val failed: List<Long> = emptyList())
 
 /**
  * Sends picked files like Telegram does: pictures as compressed photos in albums, or — [asFiles], and everything that
  * isn't a picture — as files, byte for byte. The caption goes with the first album, which is also the reply.
+ * For several chats the files are prepared once, and TDLib uploads them once.
  */
 suspend fun TelegramStore.sendAttachments(
-    context: Context, chatId: Long, items: List<Attachment>, asFiles: Boolean,
+    context: Context, chatIds: List<Long>, items: List<Attachment>, asFiles: Boolean,
     caption: TdApi.FormattedText? = null, reply: Long = 0, quote: TdApi.InputTextQuote? = null,
 ): SendResult {
     val errors = mutableListOf<String>()
@@ -110,26 +112,90 @@ suspend fun TelegramStore.sendAttachments(
             }
         }
     }
+    val albums = albums(prepared) { it.kind }
+    val taken = HashSet<File>()
+    val failed = mutableListOf<Long>()
     var sent = 0
-    albums(prepared) { it.kind }.forEachIndexed { i, album ->
-        val captionAt = if (i == 0) captionIndex(album.size, album[0].kind) else -1
-        val contents = album.mapIndexed { n, p -> p.content(if (n == captionAt) caption else null) }
-        val replyId = if (i == 0) reply else 0
+    for (chatId in chatIds) {
+        val before = sent
+        albums.forEachIndexed { i, album ->
+            val captionAt = if (i == 0) captionIndex(album.size, album[0].kind) else -1
+            val contents = album.mapIndexed { n, p -> p.content(if (n == captionAt) caption else null) }
+            val replyId = if (i == 0) reply else 0
+            try {
+                val messages = if (contents.size == 1) listOf(send(sendMessage(chatId, contents[0], replyId, quote)))
+                else send(TdApi.SendMessageAlbum().apply {
+                    this.chatId = chatId
+                    replyTo = replyTo(replyId, quote)
+                    inputMessageContents = contents.toTypedArray()
+                }).messages.toList()
+                messages.zip(album).forEach { (m, p) -> if (m != null) Uploads.sending(chatId, m.id, p.folder) }
+                album.mapTo(taken) { it.folder }
+                sent += album.size
+            } catch (e: TdException) {
+                errors += if (chatIds.size > 1) inChat(chatId, e) else e.message.orEmpty()
+            }
+        }
+        if (sent == before) failed += chatId
+    }
+    prepared.forEach { if (it.folder !in taken) Uploads.drop(it.folder) }
+    return SendResult(sent, errors.distinct(), failed)
+}
+
+private fun TelegramStore.inChat(chatId: Long, e: Exception) = "${chat(chatId)?.title ?: userName(chatId)}: ${e.message}"
+
+/**
+ * A private chat has the id of its user. With a contact never written to there is no chat yet: it is made here, on
+ * this side only, before anything is sent to it.
+ */
+suspend fun TelegramStore.ensureChat(id: Long) {
+    if (chat(id) == null && id > 0) send(TdApi.CreatePrivateChat(id, false))
+}
+
+/** A limit Telegram has told TDLib about, or its usual value. */
+suspend fun TelegramStore.limit(name: String, usual: Int): Int =
+    runCatching { (send(TdApi.GetOption(name)) as? TdApi.OptionValueInteger)?.value }.getOrNull()?.toInt() ?: usual
+
+/**
+ * Sends what another app has shared to several chats: the files with [text] as their caption, or just the text. Too
+ * long for a caption, it goes after the files; too long for a message, in several ones.
+ */
+suspend fun TelegramStore.share(context: Context, chatIds: List<Long>, items: List<Attachment>, asFiles: Boolean, text: String): SendResult {
+    val errors = mutableListOf<String>()
+    val failed = mutableListOf<Long>()
+    for (id in chatIds) {
         try {
-            val messages = if (contents.size == 1) listOf(send(sendMessage(chatId, contents[0], replyId, quote)))
-            else send(TdApi.SendMessageAlbum().apply {
-                this.chatId = chatId
-                replyTo = replyTo(replyId, quote)
-                inputMessageContents = contents.toTypedArray()
-            }).messages.toList()
-            messages.zip(album).forEach { (m, p) -> if (m != null) Uploads.sending(m.id, p.folder) }
-            sent += album.size
+            ensureChat(id)
         } catch (e: TdException) {
-            errors += e.message.orEmpty()
-            album.forEach { Uploads.drop(it.folder) }
+            errors += inChat(id, e)
+            failed += id
         }
     }
-    return SendResult(sent, errors.distinct())
+    var sent = 0
+    var caption: TdApi.FormattedText? = null
+    if (items.isNotEmpty() && failed.size < chatIds.size) {
+        val fits = text.codePointCount(0, text.length) <= limit("message_caption_length_max", 1024)
+        if (fits && text.isNotEmpty()) caption = TdApi.FormattedText(text, emptyArray())
+        val result = sendAttachments(context, chatIds - failed.toSet(), items, asFiles, caption)
+        errors += result.errors
+        failed += result.failed
+        sent += result.sent
+    }
+    if (caption == null && text.isNotEmpty()) {
+        val parts = splitText(text, limit("message_text_length_max", 4096))
+        for (id in chatIds - failed.toSet()) {
+            try {
+                for (part in parts) {
+                    send(sendMessage(id, TdApi.InputMessageText().apply { this.text = TdApi.FormattedText(part, emptyArray()) }))
+                    sent++
+                }
+            } catch (e: TdException) {
+                errors += inChat(id, e)
+                if (items.isEmpty()) failed += id
+            }
+        }
+    }
+    return SendResult(sent, errors.distinct(), failed)
 }
 
 private class Prepared(
@@ -172,9 +238,9 @@ private class Prepared(
 object Uploads {
     private const val DAY_MS = 24 * 3600_000L
     private val startedAt = System.currentTimeMillis()
-    /** Folders of files not sent yet; those of messages TDLib is sending, by the message's temporary id. */
+    /** Folders of files not sent yet; those of messages TDLib is sending, by the chat and the message's temporary id. */
     private val waiting: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val byMessage = ConcurrentHashMap<Long, String>()
+    private val byMessage = ConcurrentHashMap<Pair<Long, Long>, String>()
 
     fun dir(context: Context) = File(context.cacheDir, "uploads")
 
@@ -184,13 +250,15 @@ object Uploads {
         return File(dir(context), name).apply { mkdirs() }
     }
 
-    fun sending(messageId: Long, folder: File) {
-        byMessage[messageId] = folder.name
+    fun sending(chatId: Long, messageId: Long, folder: File) {
+        waiting += folder.name
+        byMessage[chatId to messageId] = folder.name
     }
 
-    /** The message was sent or deleted; a refused one keeps its file, to be sent again. */
-    fun done(messageId: Long) {
-        byMessage.remove(messageId)?.let { waiting -= it }
+    /** The message was sent or deleted; a refused one keeps its file, to be sent again. Other chats may still need it. */
+    fun done(chatId: Long, messageId: Long) {
+        val folder = byMessage.remove(chatId to messageId) ?: return
+        if (!byMessage.containsValue(folder)) waiting -= folder
     }
 
     fun drop(folder: File) {

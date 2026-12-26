@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,10 +19,13 @@ import de.danil.zenchat.ZenChatApp
 object Nav {
     var chatId by mutableLongStateOf(0L)
     var settingsOpen by mutableStateOf(false)
+    /** What another app shares: the choice of chats for it lies over everything. */
+    var share by mutableStateOf<Shared?>(null)
 
     /** Opens a chat from anywhere (a notification, a forward, a mention). */
     fun openChat(id: Long) {
         settingsOpen = false
+        share = null
         Overlays.photo = null
         Overlays.video = null
         chatId = id
@@ -38,7 +42,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handle(intent)
+        handle(intent, fresh = savedInstanceState == null)
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -47,15 +51,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handle(intent)
+        handle(intent, fresh = true)
     }
 
-    private fun handle(intent: Intent?) {
-        val id = intent?.getLongExtra(EXTRA_CHAT_ID, 0L) ?: 0L
+    private fun handle(intent: Intent?, fresh: Boolean) {
+        intent ?: return
+        val id = intent.getLongExtra(EXTRA_CHAT_ID, 0L)
         if (id != 0L) {
             Nav.openChat(id)
-            intent?.removeExtra(EXTRA_CHAT_ID)
+            intent.removeExtra(EXTRA_CHAT_ID)
         }
+        // Turned with the phone or reopened from the recent apps, the activity gets its old intent again.
+        if (!fresh || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val shared = runCatching { sharedFrom(intent) }.getOrElse { Shared(emptyList(), "") } ?: return
+        if (shared.uris.isEmpty() && shared.text.text.isEmpty()) {
+            Toast.makeText(this, "Приложение не передало ничего, что можно отправить", Toast.LENGTH_LONG).show()
+            return
+        }
+        Overlays.photo = null
+        Overlays.video = null
+        Nav.share = shared
     }
 
     override fun onResume() {

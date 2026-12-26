@@ -88,6 +88,7 @@ import de.danil.zenchat.core.statusText
 import de.danil.zenchat.core.wrapSelection
 import de.danil.zenchat.td.Attachment
 import de.danil.zenchat.td.keepPasted
+import de.danil.zenchat.td.limit
 import de.danil.zenchat.td.readAttachment
 import de.danil.zenchat.td.sendAttachments
 import de.danil.zenchat.td.sendMessage
@@ -170,7 +171,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
     var attach by remember { mutableStateOf<AttachDraft?>(null) }
     val active by app.active.collectAsStateWithLifecycle()
     /** The messages are really in front of the user: the app is in use and nothing covers the chat. */
-    fun watching() = active && app.active.value && Nav.chatId == chatId && !Nav.settingsOpen && !digestOpen &&
+    fun watching() = active && app.active.value && Nav.chatId == chatId && !Nav.settingsOpen && Nav.share == null && !digestOpen &&
         forwarding == null && attach == null && Overlays.photo == null && Overlays.video == null
     /** The chat is hidden until it's placed at the first unread message, so nothing below it counts as seen. */
     var ready by remember(chatId) { mutableStateOf(false) }
@@ -374,7 +375,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
         scope.launch {
             val text = typed.trim()
             val caption = if (text.isEmpty()) null else fromMarkdown(text)
-            val max = runCatching { (store.send(TdApi.GetOption("message_caption_length_max")) as? TdApi.OptionValueInteger)?.value }.getOrNull()?.toInt() ?: 1024
+            val max = store.limit("message_caption_length_max", 1024)
             if (attach !== draft) return@launch // tapped twice, or changed meanwhile
             if (caption != null && caption.text.codePointCount(0, caption.text.length) > max) {
                 attachError = "Подпись длиннее $max символов — Telegram такую не примет"
@@ -391,7 +392,7 @@ fun ChatScreen(chatId: Long, backSwipe: Modifier = Modifier) = Box(Modifier.fill
             // In the app's scope: closing the chat must not stop the sending.
             app.scope.launch(Dispatchers.Main) {
                 val result = try {
-                    store.sendAttachments(context.applicationContext, chatId, draft.items, draft.asFiles, caption, reply?.id ?: 0, quote)
+                    store.sendAttachments(context.applicationContext, listOf(chatId), draft.items, draft.asFiles, caption, reply?.id ?: 0, quote)
                 } finally {
                     preparing--
                 }

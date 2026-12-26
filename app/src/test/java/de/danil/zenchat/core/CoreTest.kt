@@ -362,6 +362,27 @@ class SendMediaTest {
         assertEquals("1,3 ГБ", fileSizeText(1_400_000_000))
     }
 
+    @Test fun shared() {
+        assertEquals("", sharedText(null, null))
+        assertEquals("Заметка", sharedText(" ", "Заметка"))
+        assertEquals("Статья\nhttps://example.com/a", sharedText("https://example.com/a", "Статья"))
+        assertEquals("https://example.com/a", sharedText("https://example.com/a", null))
+        // The title is there already, or it isn't a link.
+        assertEquals("https://example.com Статья", sharedText("https://example.com Статья", "Статья"))
+        assertEquals("Привет", sharedText("Привет", "Тема"))
+    }
+
+    @Test fun longTexts() {
+        assertEquals(emptyList<String>(), splitText("  ", 10))
+        assertEquals(listOf("1234567890"), splitText("1234567890", 10))
+        assertEquals(listOf("1234567890", "1"), splitText("12345678901", 10))
+        assertEquals(listOf("раз два", "три"), splitText("раз два три", 10))
+        assertEquals(listOf("раз два", "три четыре"), splitText("раз два\nтри четыре", 10))
+        // A break right at the start is no reason for a tiny message, and an emoji is one character, never cut in two.
+        assertEquals(listOf("а бвгдежзи", "клм"), splitText("а бвгдежзиклм", 10))
+        assertEquals(listOf("😀".repeat(10), "😀"), splitText("😀".repeat(11), 10))
+    }
+
     @Test fun titles() {
         assertEquals("Отправить фото", attachmentsTitle(1, photos = true))
         assertEquals("Отправить 3 фото", attachmentsTitle(3, photos = true))

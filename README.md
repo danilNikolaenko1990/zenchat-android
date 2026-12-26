@@ -24,6 +24,8 @@ pictures, videos and forwards where they get in the way (Zen).
   preview before sending. Pictures go as compressed photos in albums, or as files without compression; files go as
   they are, up to 2 GB (4 GB with Premium). Sending shows its progress and can be cancelled; received files are
   downloaded and opened with a tap.
+- "Share" in other apps: ZenChat takes text, links, pictures and files and sends them to the chosen chats, groups
+  and contacts, with a caption.
 - Albums: photos and videos sent together are one message with a grid; swipe through them full screen.
 - YouTube links with a preview. When Telegram gives none, the picture and the title are taken from YouTube itself
   (the app then contacts i.ytimg.com and youtube.com; not in chats where photos are hidden).
@@ -89,6 +91,8 @@ with your own key, add the repository secrets `RELEASE_KEYSTORE_BASE64` (the key
 - Картинки и файлы (📎 или вставкой из буфера обмена и с клавиатуры): сразу несколько, с подписью и предпросмотром.
   Картинки уходят сжатыми фото и альбомами или файлами без сжатия; файлы — как есть, до 2 ГБ (с Premium до 4 ГБ).
   Виден ход отправки, её можно отменить; полученные файлы скачиваются и открываются нажатием.
+- «Поделиться» в других приложениях: ZenChat принимает текст, ссылки, картинки и файлы и отправляет их в выбранные
+  чаты, группы и контактам, с подписью.
 - Альбомы: фото и видео, отправленные вместе, — одно сообщение с сеткой; на весь экран они листаются.
 - Ссылки на YouTube с превью. Если Telegram его не даёт, картинка и название берутся с самого YouTube (приложение
   обращается к i.ytimg.com и youtube.com; кроме чатов, где фото скрыты).
